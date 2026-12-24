@@ -33,7 +33,7 @@ class ErrorCode(str, Enum):
 ERROR_CATALOG: Dict[ErrorCode, Dict[str, str]] = {
     ErrorCode.TSHARK_MISSING: {
         "message": "tshark가 설치되어 있지 않습니다.",
-        "hint": "apt install tshark (Debian/Ubuntu) 또는 brew install wireshark (macOS) 설치 후 /settings에서 경로를 지정하세요.",
+        "hint": "apt install tshark (Debian/Ubuntu) 또는 brew install wireshark (macOS)로 설치하세요. 자동 감지가 안 되면 PCAP_TSHARK_PATH로 경로를 지정하세요.",
     },
     ErrorCode.INVALID_EXT: {
         "message": "지원하지 않는 파일 형식입니다.",

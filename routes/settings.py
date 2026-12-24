@@ -54,7 +54,6 @@ async def settings_page(request: Request, next: str = ""):
 
 @router.post("/settings")
 async def save_settings(
-    tshark_path: str = Form(""),
     ai_provider: str = Form(""),
     ai_api_key: str = Form(""),
     ai_model: str = Form(""),
@@ -63,14 +62,13 @@ async def save_settings(
     max_upload_mb: str = Form(""),
     next: str = Form(""),
 ):
-    if tshark_path:
-        config.set_value("tshark_path", tshark_path)
-    if ai_provider:
-        config.set_value("ai_provider", ai_provider)
+    # tshark_path는 받지 않는다. 로그인 없는 화면에서 실행 파일 경로를 바꾸면
+    # 접속자가 서버에서 임의의 프로그램을 실행할 수 있다.
+    # 빈 프로바이더는 "비활성화", 빈 모델은 기본 모델이라는 뜻이므로 그대로 저장한다.
+    config.set_value("ai_provider", ai_provider)
+    config.set_value("ai_model", ai_model)
     if ai_api_key:
         config.set_value("ai_api_key", ai_api_key)
-    if ai_model:
-        config.set_value("ai_model", ai_model)
     config.set_value("ai_auto_review", ai_auto_review)
     # 체크박스는 체크 시 'true'만 전송하고 해제 시 아무것도 안 보낸다(→ '').
     # offline 기본값 정책상, 해제를 명시적 'false'로 저장해야 CDN(online)으로 전환된다.

@@ -80,3 +80,15 @@ def remove_analysis_files(path):
         _config.analysis_meta_path(path.stem).unlink(missing_ok=True)
     except (ValueError, OSError):
         pass
+
+
+@pytest.fixture
+def config_file(tmp_path, monkeypatch):
+    """실제 config.local.json과 분석 폴더 대신 임시 경로를 쓴다."""
+    import config
+
+    path = tmp_path / "config.local.json"
+    monkeypatch.setattr(config, "CONFIG_PATH", path)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "analyses")
+    monkeypatch.delenv("PCAP_TSHARK_PATH", raising=False)
+    return path

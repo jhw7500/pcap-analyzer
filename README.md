@@ -62,6 +62,7 @@ python3 app.py
 ## 설정
 
 설정 페이지(`/settings`)에서 GUI로 변경하거나 환경변수/`config.local.json`으로 지정.
+`tshark_path`는 서버에서 실행할 파일을 정하므로 설정 페이지에서 바꿀 수 없다.
 
 | 키 | 환경변수 | 설명 |
 |---|---|---|
@@ -138,11 +139,11 @@ CDN을 쓰려면(온라인 전용) 설정 페이지에서 "오프라인 에셋 �
 
 | 증상 | 원인/해결 |
 |------|-----------|
-| 설정 페이지에 "tshark: 미감지" | `tshark` 바이너리가 `PATH`에 없음. 설정 페이지에 절대 경로 입력 또는 `apt install tshark`. |
+| 설정 페이지에 "tshark: 미감지" | `tshark` 바이너리가 `PATH`에 없음. `apt install tshark` 또는 `PCAP_TSHARK_PATH`나 `config.local.json`에 절대 경로 지정. |
 | 업로드 시 "유효한 pcap/pcapng 포맷이 아닙니다." | 파일이 실제 pcap이 아니거나 헤더 손상. `file`/`tshark -r` 로 먼저 검증. |
 | 업로드 시 413 (상한 초과) | 파일별 기본 상한 1GB. `PCAP_MAX_UPLOAD_MB` 환경변수 또는 `config.local.json`의 `max_upload_mb`로 조정. |
 | 업로드 시 413 (요청 합계 상한) | 한 요청의 임시 파일 합계가 8GB를 넘음(조각·다중 스니퍼·STA 로그 합산). 조각을 나눠 올리거나 `routes/upload._MAX_REQUEST_TOTAL_BYTES` 조정. |
-| 분할 캡처 업로드가 "mergecap이 필요합니다"로 거부 | `mergecap` 미설치. `apt install wireshark-common` 또는 설정 페이지에서 경로 지정. 파일 하나만 올리면 필요 없다. |
+| 분할 캡처 업로드가 "mergecap이 필요합니다"로 거부 | `mergecap` 미설치. `apt install wireshark-common` 또는 `PCAP_MERGECAP_PATH`로 경로 지정. 파일 하나만 올리면 필요 없다. |
 | 디스크 여유가 적은 호스트 | 분석 중 임시 pcap이 최대 8GB(요청 합계 상한)까지 쓰인다. 여유가 적으면 `max_upload_mb`를 낮춰 잡을 것. |
 | "프레임을 추출하지 못했습니다" | tshark 버전 호환성 문제 가능. 결과 JSON의 `tshark_version` 확인. 4.x 권장. |
 | 분석이 멈춰 보임 | 수백만 프레임 pcap은 시간이 걸림. `/api/progress`로 확인. |

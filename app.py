@@ -48,7 +48,7 @@ async def startup():
         info = detect_tshark_version(tshark)
         print(f"tshark 감지됨: {tshark} (버전: {info['version']})")
     else:
-        print("WARNING: tshark를 찾을 수 없습니다. 설정 페이지에서 경로를 지정하세요.")
+        print("WARNING: tshark를 찾을 수 없습니다. 환경변수 PCAP_TSHARK_PATH로 경로를 지정하세요.")
 
 
 def _run_dev_server():

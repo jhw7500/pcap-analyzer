@@ -292,7 +292,7 @@ class TestAiPromptRoamingPolicy:
 
 
 class TestSettingsPost:
-    def test_save_settings(self):
+    def test_save_settings(self, config_file):
         resp = client.post(
             "/settings",
             data={
@@ -305,6 +305,23 @@ class TestSettingsPost:
             follow_redirects=False,
         )
         assert resp.status_code == 303
+        assert json.loads(config_file.read_text(encoding="utf-8"))["ai_provider"] == "claude"
+
+    def test_blank_provider_and_model_are_saved(self, config_file):
+        """화면의 "비활성화"와 비운 모델 칸은 빈 값으로 온다. 이전 값이 남으면 안 된다."""
+        config_file.write_text(
+            json.dumps({"ai_provider": "claude", "ai_model": "m1", "ai_api_key": "k1"}),
+            encoding="utf-8",
+        )
+        resp = client.post(
+            "/settings",
+            data={"ai_provider": "", "ai_api_key": "", "ai_model": ""},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        saved = json.loads(config_file.read_text(encoding="utf-8"))
+        assert (saved["ai_provider"], saved["ai_model"]) == ("", "")
+        assert saved["ai_api_key"] == "k1"  # 키는 비워 두면 기존 값 유지
 
 
 class TestSafeFilenameId:

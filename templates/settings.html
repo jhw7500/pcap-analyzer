@@ -17,12 +17,11 @@
             <span class="text-red-400 text-sm">미감지</span>
             {% endif %}
         </div>
-        <div>
-            <label class="block text-xs text-gray-500 mb-1">tshark 경로 (자동 감지 안 되면 직접 입력)</label>
-            <input type="text" name="tshark_path" value="{{ config.get('tshark_path', '') }}"
-                   placeholder="/usr/bin/tshark"
-                   class="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-sm">
-        </div>
+        <p class="text-xs text-gray-500">
+            자동 감지가 안 되면 서버에서 환경변수 <code class="bg-gray-700 px-1 rounded">PCAP_TSHARK_PATH</code>나
+            <code class="bg-gray-700 px-1 rounded">config.local.json</code>의 <code class="bg-gray-700 px-1 rounded">tshark_path</code>로 지정하세요.
+            보안을 위해 이 화면에서는 바꿀 수 없습니다.
+        </p>
     </div>
 
     <!-- AI 설정 -->

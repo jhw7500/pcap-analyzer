@@ -78,7 +78,7 @@ def detect_mergecap() -> Optional[str]:
     분할 캡처(스니퍼 파일 로테이션으로 쪼개진 연속 캡처) 조각들을 하나로
     이어붙일 때 쓴다. mergecap은 Wireshark가 tshark와 함께 설치하므로 먼저
     **감지된 tshark와 같은 디렉터리**를 본다 — PATH에 없는 경로(Windows 기본
-    설치 경로, 사용자가 /settings에서 지정한 경로)에서도 짝을 찾기 위함이다.
+    설치 경로, 사용자가 설정으로 지정한 경로)에서도 짝을 찾기 위함이다.
     그다음 PATH를 본다.
     """
     configured = get("mergecap_path")

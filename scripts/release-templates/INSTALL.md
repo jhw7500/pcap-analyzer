@@ -150,7 +150,7 @@ PCAP_AI_API_KEY=sk-ant-...
 | `address already in use` | 8000 포트 점유 중. `PCAP_PORT=9000`으로 재실행 |
 | LAN URL 접속 불가 | 호스트 방화벽(`sudo ufw allow 8000` / Windows Defender 인바운드 허용) 확인 |
 | `install.bat`: `tshark가 필요합니다` (Windows) | Wireshark는 설치되어 있지만 PATH 미등록. Wireshark 재설치 후 "Add Wireshark to system PATH" 옵션 체크 또는 시스템 환경변수에 `C:\Program Files\Wireshark` 수동 추가 후 install.bat 재실행 |
-| `tshark 감지: 미감지` (런타임) | install 후 런타임에 못 찾는 드문 경우. 설정 페이지(`/settings`)에서 `tshark.exe` 절대 경로 지정 |
+| `tshark 감지: 미감지` (런타임) | install 후 런타임에 못 찾는 드문 경우. 환경변수 `PCAP_TSHARK_PATH`나 `config.local.json`의 `tshark_path`에 `tshark.exe` 절대 경로 지정 |
 | 분석 진행률 멈춤 | 수백만 프레임 pcap은 분 단위 소요. `/api/progress`로 진행 상태 확인 |
 | Windows 콘솔에서 한글 깨짐 | install.bat/run.bat 메시지는 ASCII(영문) 전용이라 콘솔 인코딩과 무관하게 동작. 서버 로그의 한글이 깨지면 Windows Terminal 또는 PowerShell 사용 권장 |
 | `Python was not found; run without arguments...` (venv 생성 실패) | PATH의 python이 Microsoft Store 별칭(스텁). python.org 설치본을 "Add python.exe to PATH" 체크 후 설치하거나, 설정 > 앱 > 고급 앱 설정 > 앱 실행 별칭에서 python.exe/python3.exe를 끄고 재시도 |

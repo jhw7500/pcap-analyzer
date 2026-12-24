@@ -13,7 +13,7 @@ Jinja2 HTML 템플릿. TailwindCSS + Plotly.js 기반의 다크 테마 대시보
 | `base.html` | 공통 레이아웃 — `<head>`에서 `{% if offline_assets %}` 분기로 CDN 또는 `/static/vendor/`(Tailwind, Plotly) 로드. 네비게이션 바, `{% block content %}`. |
 | `index.html` | 대시보드 메인 — pcap 업로드 폼 (드래그앤드롭), WPA/필터 옵션, 이전 분석 목록, 진행률 표시 |
 | `analysis.html` | 분석 결과 페이지 — 탭 기반 (Overview, 타임라인, 로밍, Ping, 장치별, 종합진단), AI 리뷰 버튼 |
-| `settings.html` | 설정 페이지 — tshark 경로, AI 프로바이더/모델, UI 오프라인 에셋 토글. API 키는 `type=password` + `value=""`(재노출 금지) + placeholder에 마스킹된 힌트만 표시. |
+| `settings.html` | 설정 페이지 — tshark 감지 상태(표시만), AI 프로바이더/모델, UI 오프라인 에셋 토글. API 키는 `type=password` + `value=""`(재노출 금지) + placeholder에 마스킹된 힌트만 표시. |
 
 ## For AI Agents
 
