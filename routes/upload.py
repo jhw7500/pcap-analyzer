@@ -29,6 +29,7 @@ from routes.independent_validation import (
 
 _UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1MB
 _JOBS_MAX = 100  # 최근 N개만 유지
+_QUEUE_POLL_SEC = 0.3  # 차례를 기다리는 분석이 앞을 다시 세는 간격
 #: 아래 **개수** 상한들은 리소스 방어선이 아니다 — 디스크를 실제로 지키는 건
 #: _MAX_REQUEST_TOTAL_BYTES 합계 예산(_UploadBudget)이고, 개수는 그 위에서
 #: **사용자 실수를 서버가 파일을 다 받기 전에 끊어주는** 역할만 한다(폴더를
@@ -118,6 +119,18 @@ def _set_progress(job_id: str, msg: str, pct: int, active: bool = True) -> None:
         job["active"] = active
 
 
+async def _wait_for_turn(job_id: str, cancel_event: threading.Event) -> bool:
+    """앞에 등록한 분석이 상한보다 적어질 때까지 기다린다. 기다리다 취소되면 False."""
+    while not cancel_event.is_set():
+        with _jobs_lock:
+            ahead = [jid for jid, job in _jobs.items() if job["active"]].index(job_id)
+        if ahead < config.max_concurrent_analyses():
+            return True
+        _set_progress(job_id, f"앞선 분석을 기다리는 중... (앞에 {ahead}건)", 0)
+        await asyncio.sleep(_QUEUE_POLL_SEC)
+    return False
+
+
 def _prune_jobs_locked() -> None:
     """종료된 오래된 job을 최근 N개만 남기고 정리. 호출 전 _jobs_lock 점유 필요."""
     if len(_jobs) <= _JOBS_MAX:
@@ -144,8 +157,9 @@ def write_analysis_meta(analysis_id: str, result: dict) -> None:
     try:
         meta = {k: result.get(k) for k in _META_FIELDS}
         meta["id"] = meta.get("id") or analysis_id
-        config.analysis_meta_path(analysis_id).write_text(
-            json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8"
+        config.write_text_atomic(
+            config.analysis_meta_path(analysis_id),
+            json.dumps(meta, ensure_ascii=False, default=str),
         )
     except (OSError, ValueError, TypeError):
         pass
@@ -598,6 +612,8 @@ async def upload_pcap(
         with _jobs_lock:
             if not job_id or (job_id in _jobs and _jobs[job_id].get("active")):
                 job_id = str(uuid.uuid4())
+            # 등록 순서가 곧 분석 순서다 — 끝난 id를 다시 쓰면 맨 뒤로 보낸다.
+            _jobs.pop(job_id, None)
             _jobs[job_id] = {
                 "msg": "분석 준비 중...",
                 "pct": 0,
@@ -675,8 +691,11 @@ async def upload_pcap(
         return result
 
     try:
-        loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, _run)
+        if await _wait_for_turn(job_id, cancel_event):
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(None, _run)
+        else:
+            result = {"cancelled": True}
     finally:
         # _cleanup_tmps가 경로별 OSError를 내부에서 자체 흡수하므로(Windows
         # 백신/인덱서 잠금 등) 여기서 다시 감쌀 필요가 없다 — 감싸면 절대
@@ -739,7 +758,7 @@ async def upload_pcap(
     analysis_id = result["id"]
     data_dir = config.ensure_data_dir()
     result_path = data_dir / f"{analysis_id}.json"
-    result_path.write_text(json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8")
+    config.write_text_atomic(result_path, json.dumps(result, ensure_ascii=False, default=str))
     write_analysis_meta(analysis_id, result)
 
     return JSONResponse({

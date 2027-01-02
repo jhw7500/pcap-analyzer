@@ -3,6 +3,8 @@ import json
 import os
 import platform
 import shutil
+import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -19,6 +21,9 @@ DATA_DIR = Path(__file__).parent / "data" / "analyses"
 # 각각 적용되므로(최대 4개), 디스크 여유가 적은 호스트는 이 값을 낮춰 잡는다.
 DEFAULT_MAX_UPLOAD_SIZE = 1024 * 1024 * 1024  # 1GB (기본)
 MAX_UPLOAD_SIZE = DEFAULT_MAX_UPLOAD_SIZE  # 하위호환 (직접 참조 자제)
+
+# 동시에 돌리는 분석 수. 분석 하나가 2시간 캡처에서 메모리를 2GB 안팎(추정) 쓴다.
+DEFAULT_MAX_CONCURRENT_ANALYSES = 2
 
 
 def _read_file() -> dict:
@@ -56,10 +61,39 @@ def get(key: str, default: str = "") -> str:
     return _load_file().get(key, default)
 
 
+#: Windows에서 백신이나 다른 요청이 잠깐 열어 둔 파일을 다시 바꿔 보는 횟수와 간격
+_REPLACE_TRIES = 10
+_REPLACE_WAIT_SEC = 0.05
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """옆에 다 쓴 뒤 이름을 바꿔, 중간에 끊겨도 원래 파일이 그대로 남게 한다."""
+    target = path.resolve()
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "x", encoding="utf-8") as f:
+            if target.exists():
+                os.chmod(tmp, target.stat().st_mode & 0o777)
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for left in reversed(range(_REPLACE_TRIES)):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError:
+                if not left:
+                    raise
+                time.sleep(_REPLACE_WAIT_SEC)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def set_value(key: str, value: str) -> None:
     data = _read_file()  # 읽지 못한 파일을 빈 설정으로 덮어쓰지 않는다
     data[key] = value
-    CONFIG_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_text_atomic(CONFIG_PATH, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def get_all() -> dict:
@@ -155,6 +189,15 @@ def max_upload_size() -> int:
         except ValueError:
             pass
     return DEFAULT_MAX_UPLOAD_SIZE
+
+
+def max_concurrent_analyses() -> int:
+    """동시에 돌리는 분석 수. 1보다 작거나 숫자가 아니면 기본값."""
+    try:
+        limit = int(str(get("max_concurrent_analyses")).strip())
+    except ValueError:
+        return DEFAULT_MAX_CONCURRENT_ANALYSES
+    return limit if limit > 0 else DEFAULT_MAX_CONCURRENT_ANALYSES
 
 
 def is_offline_assets() -> bool:

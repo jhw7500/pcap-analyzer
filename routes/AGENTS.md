@@ -10,7 +10,7 @@ FastAPI 라우트 핸들러. pcap 업로드/분석 실행(스트리밍 + magic b
 
 | File | Description |
 |------|-------------|
-| `upload.py` | pcap 업로드(1MB 청크 스트리밍 + magic byte) + 분석 실행. `_jobs` dict로 job id별 상태 추적. 엔드포인트: `/api/progress/{job_id}`, `/api/cancel/{job_id}` 및 하위호환 `/api/progress`, `/api/cancel`. 최근 100개 job만 유지. |
+| `upload.py` | pcap 업로드(1MB 청크 스트리밍 + magic byte) + 분석 실행. `_jobs` dict로 job id별 상태 추적. 엔드포인트: `/api/progress/{job_id}`, `/api/cancel/{job_id}` 및 하위호환 `/api/progress`, `/api/cancel`. 최근 100개 job만 유지. `config.max_concurrent_analyses()`를 넘는 분석은 `_jobs` 등록 순서대로 기다린다. |
 | `analysis.py` | 분석 결과 HTML 렌더링, JSON/텍스트 내보내기, 삭제 API. 모든 `analysis_id`는 `config.safe_analysis_path()`로 검증. |
 | `ai_review.py` | AI 리뷰 요청 API — 분석 결과를 AI에 보내고 리뷰를 JSON에 저장. id 검증 + 에러 카탈로그 사용. |
 | `settings.py` | 설정 페이지 (AI 프로바이더/키/모델, `ui_offline_assets` 오프라인 에셋 옵션). API 키 평문 재노출 금지(placeholder 마스킹만). 실행 파일 경로(`tshark_path` 등)는 웹에서 받지 않는다. 저장은 `admin_password`가 맞거나, 정하지 않았을 때는 서버 PC에서 연 화면(loopback 주소·호스트·Origin)이어야 한다. |

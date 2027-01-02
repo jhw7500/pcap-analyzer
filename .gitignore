@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/analyses/
 config.local.json
+.config.local.json.*.tmp
 .env
 *.pcap
 *.pcapng

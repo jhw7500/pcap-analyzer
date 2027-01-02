@@ -83,14 +83,16 @@ def _ping_text(entries: List[Dict[str, Any]]) -> tuple[str, bool]:
     lost = sum(status[s] for s in LOSS_STATUSES)
     answered = sum(status[s] for s in PAIRED_STATUSES)
     late = status[LATE_STATUS]
+    gap = f", 잡히지 않은 번호 {status[UNSEEN_STATUS]:,}건" if status[UNSEEN_STATUS] else ""
     if not lost and not answered:
-        if status[OBSERVED_STATUS] or status[UNSEEN_STATUS]:
-            gap = f", 잡히지 않은 번호 {status[UNSEEN_STATUS]:,}건" if status[UNSEEN_STATUS] else ""
+        if status[OBSERVED_STATUS] or gap:
             return f"측정 불가 (요청이나 응답 한쪽만 잡힘{gap})", False
         return "측정 불가 (이 구간에 ping 없음)", False
     late_text = f" (지연 응답 {late}건)" if late else ""
     loss_text = f"LOSS {lost}건 ★" if lost else "손실 없음"
-    return f"성공 {answered}{late_text}, {loss_text}", bool(lost or late)
+    # 응답까지 잡힌 ping과 한쪽만 잡힌 ping이 섞이면 "손실 없음"은 앞의 것에만 맞는 말이다.
+    gap_text = f" / 다른 ping은 측정 불가 (요청이나 응답 한쪽만 잡힘{gap})" if gap else ""
+    return f"성공 {answered}{late_text}, {loss_text}{gap_text}", bool(lost or late)
 
 
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:

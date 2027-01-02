@@ -19,7 +19,7 @@ Jinja2 HTML 템플릿. TailwindCSS + Plotly.js 기반의 다크 테마 대시보
 
 ### Working In This Directory
 - 모든 템플릿은 `base.html`을 상속 (`{% extends "base.html" %}`).
-- `analysis.html`은 `result_json` 변수로 구조화 데이터를 JS에 전달 (`DATA = {{ result_json|safe }}`).
+- `analysis.html`은 `result_json` 변수로 구조화 데이터를 JS에 전달. `#analysis-data`에 JSON으로 싣고 `DATA = JSON.parse(...)`로 읽는다.
 - 탭 전환은 `static/js/charts.js`에서 처리.
 - 차트 렌더링 로직은 `static/js/` 쪽에 분리되어 있으므로 템플릿에는 `<div id="chart-*">` 컨테이너만 존재.
 - 모든 route의 `TemplateResponse` context에 `offline_assets=config.is_offline_assets()`를 전달해야 `base.html`의 에셋 분기가 동작. 누락 시 기본 CDN 분기로 폴백.

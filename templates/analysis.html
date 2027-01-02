@@ -615,8 +615,10 @@
 {% endblock %}
 
 {% block scripts %}
+<!-- 결과는 JS 코드가 아니라 데이터로 싣는다 — 수십 MB를 코드로 읽히면 브라우저가 몇 배 느리다. -->
+<script type="application/json" id="analysis-data">{{ result_json | safe }}</script>
 <script>
-    const DATA = {{ result_json | safe }};
+    const DATA = JSON.parse(document.getElementById('analysis-data').textContent);
     window.TEXT_SECTIONS = {{ result.text_sections | tojson | safe }};
 </script>
 <script src="/static/js/retry.js"></script>
