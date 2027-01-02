@@ -11,6 +11,7 @@
         return {
             base,
             pct: p => (base(p) ? p.retry / base(p) * 100 : 0),
+            countText: p => `retry ${(p.retry || 0).toLocaleString()}/${base(p).toLocaleString()} (${p.retry_pct || 0}%)`,
             level: v => (v > danger ? 'danger' : v > warn ? 'warn' : 'good'),
             isHigh: v => v > high,
             peakPct: policy ? policy.warn_pct : 10,

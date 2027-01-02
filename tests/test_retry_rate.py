@@ -232,6 +232,54 @@ def test_burst_survives_interleaved_acks():
     assert retry_mcs.analyze(mixed, {}).summary == retry_mcs.analyze(data, {}).summary
 
 
+@pytest.mark.parametrize("arp_ms, last_ms, last_kind, delay", [
+    (12, 510, "icmp", "2.0ms"),     # 다음 데이터 프레임보다 먼저 온 ARP
+    (30, 510, "icmp", "20.0ms"),    # 다음 데이터 프레임보다 나중에 온 ARP
+    (30, 510, "data", "20.0ms"),    # 뒤따르는 제어 트래픽이 방송 ARP뿐
+])
+def test_burst_delay_counts_broadcast_arp(arp_ms, last_ms, last_kind, delay):
+    """분모에서 빠지는 방송 ARP도 재전송 묶음 뒤의 첫 제어 트래픽이 될 수 있다."""
+    from analyzer.core.modules import retry_burst
+
+    def at(ms, **kw):
+        return make_frame(number=ms + 1, epoch=1000 + ms / 1000, **kw)
+
+    last = {"icmp_type": "8"} if last_kind == "icmp" else {}
+    frames = [at(0, retry=True), at(5, retry=True), at(10, retry=True), at(20),
+              at(arp_ms, ta=AP1, ra=BROADCAST, arp_opcode="1"), at(last_ms, **last)]
+    frames.sort(key=lambda f: f.epoch)
+    assert retry_burst.analyze(frames, {}).summary == f"burst 1건, 지연 avg {delay}"
+
+
+def test_burst_delay_does_not_depend_on_stored_acks():
+    """묶음 뒤를 살피는 범위(50프레임)를 캡처에 저장된 ACK가 채워 버리면 안 된다."""
+    from analyzer.core.modules import retry_burst
+
+    data = [make_frame(number=i + 1, epoch=1000 + i / 100, retry=i < 3,
+                       icmp_type="8" if i == 4 else "") for i in range(5)]
+    acks = [make_frame(number=100 + i, epoch=1000.031 + i / 10000, subtype="29", ta="", ra=STA1)
+            for i in range(60)]
+    alone = retry_burst.analyze(data, {}).summary
+    assert alone.startswith("burst 1건")
+    assert retry_burst.analyze(_by_time(data, acks), {}).summary == alone
+
+
+def test_broadcast_data_neither_extends_nor_ends_a_burst():
+    """방송 데이터는 재전송되지 않는 프레임이라 묶음의 길이에 넣지도, 묶음을 끊지도 않는다."""
+    from analyzer.core.modules import retry_burst
+
+    def run(*kinds):
+        frames = [
+            make_frame(number=i + 1, epoch=1000 + i / 100, retry=k in "RB",
+                       ra=BROADCAST if k in "bB" else AP1, icmp_type="8" if k == "i" else "")
+            for i, k in enumerate(kinds)
+        ]
+        return retry_burst.analyze(frames, {}).summary
+
+    assert run(*"RRbRdi").startswith("burst 1건")
+    assert run(*"RRBdi") == "burst 없음"
+
+
 @pytest.mark.parametrize("pct, score", [(0, 100), (10, 100), (20, 75), (40, 25), (50, 0), (90, 0)])
 def test_score_follows_thresholds(pct, score):
     """주의 경계는 75점, 위험 경계는 25점 — 옛 기준(5%, 15%)이 주던 점수와 같다."""
@@ -273,8 +321,8 @@ def test_per_minute_rate_counts_data_only():
     from analyzer.core.modules import per_second
 
     lines = per_second.analyze(_by_time(_sent(10, 3), _acks(10)), {}).lines
-    total, retried, rate = [c.strip() for c in lines[2].split("|")[1:4]]
-    assert (total, retried, rate) == ("20", "3", "30%")
+    assert [c.strip() for c in lines[0].split("|")[1:5]] == ["Total", "Data", "Retry", "R%"]
+    assert [c.strip() for c in lines[2].split("|")[1:5]] == ["20", "10", "3", "30%"]
 
 
 @pytest.mark.parametrize("worse, message", [(18, "차이 미미"), (25, "현저히 높음")])
@@ -415,6 +463,25 @@ def test_ai_prompt_uses_the_basis_of_the_result(plain):
         line for line in build_review_prompt(old).splitlines() if line.startswith("- 전체 Retry율"))
 
 
+def test_ai_prompt_shows_each_rate_with_its_own_counts(with_overhead):
+    """비율 옆에는 그 비율을 낸 재전송 수와 분모를 적는다. 옛 결과의 분모는 전체 프레임이다."""
+    from ai.prompts import build_review_prompt
+
+    def lines(result):
+        text = build_review_prompt(result["structured"]).splitlines()
+        return ([x for x in text if x.startswith("- 프레임: 총")],
+                [x for x in text if x.startswith("- Retry 피크 구간")])
+
+    stat = with_overhead["structured"]["system_stats"]
+    peak = max((b for b in stat["per_bucket"] if b["retry_base"] > 50), key=lambda b: b["retry_pct"])
+    assert stat["retry_base"] < stat["total_frames"] and peak["retry_base"] < peak["total"]
+    for result, key, whole in ((with_overhead, "retry_base", "retry_base"),
+                               (_old(with_overhead), "total", "total_frames")):
+        devices, peaks = lines(result)
+        assert any(f"Retry {stat['retry_count']:,}/{stat[whole]:,} (" in x for x in devices)
+        assert any(f"% ({peak['retry']:,}/{peak[key]:,}, MCS" in x for x in peaks)
+
+
 def test_report_names_the_denominator_only_for_new_results(plain):
     from analyzer.web.report import build_report_markdown
 
@@ -469,6 +536,8 @@ def test_screen_helper_falls_back_to_the_old_basis():
       old.pct({ total: 100, retry: 10 }),
       [20, 21, 40, 41].map(v => now.level(v)), [10, 11, 20, 21].map(v => old.level(v)),
       now.isHigh(41), now.isHigh(40), old.isHigh(16), old.isHigh(15),
+      now.countText({ total: 4000, retry_base: 1200, retry: 30, retry_pct: 2.5 }),
+      old.countText({ total: 4000, retry: 30, retry_pct: 0.8 }), now.countText({ total: 9 }),
     ]));
     """
     out = subprocess.run(["node", "-e", script, str(ROOT / "static/js/retry.js")],
@@ -478,6 +547,7 @@ def test_screen_helper_falls_back_to_the_old_basis():
         40, 0, 100, 70, 25, 0, 10,
         ["good", "warn", "warn", "danger"], ["good", "warn", "warn", "danger"],
         True, False, True, False,
+        "retry 30/1,200 (2.5%)", "retry 30/4,000 (0.8%)", "retry 0/9 (0%)",
     ]
 
 
@@ -490,3 +560,7 @@ def test_screens_load_the_helper_before_the_charts():
         # 분모나 기준을 화면 코드가 따로 계산하면 두 값이 갈린다.
         assert not re.search(r"\.retry\s*/\s*\w+\.(total|frames)\b", src)
         assert not re.search(r"retry_pct\s*>\s*\d", src)
+        # 막대에 올린 설명은 비율과 그 분모를 함께 만드는 countText로만 쓴다.
+        assert "retryRate.countText" in src
+        assert not re.search(r"customdata[^\n]*\.retry_pct", src)
+        assert not re.search(r"\bretry %\{customdata", src)

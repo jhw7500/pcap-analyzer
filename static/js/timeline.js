@@ -728,8 +728,8 @@
                 type: 'bar', name: 'Retry %',
                 marker: { color: 'rgba(239,68,68,0.75)' },
                 xaxis: 'x2', yaxis: 'y2',
-                customdata: retryPts.map(p => [p.retry, p.total]),
-                hovertemplate: '%{x|%H:%M:%S} · %{y:.1f}% (%{customdata[0]}/%{customdata[1]} frames)<extra></extra>',
+                customdata: retryPts.map(retryRate.countText),
+                hovertemplate: '%{x|%H:%M:%S} · %{customdata}<extra></extra>',
             });
         }
 

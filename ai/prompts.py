@@ -74,7 +74,7 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
         lines.append(f"\n### {name} [{role}]")
         lines.append(
             f"- 프레임: 총 {_fmt_int(total)} / 송신 {_fmt_int(tx)} / "
-            f"Retry {_fmt_int(retry_n)} ({retry_pct}%)"
+            f"Retry {_fmt_int(retry_n)}/{_fmt_int(s.get('retry_base', total))} ({retry_pct}%)"
         )
         if rssi:
             lines.append(
@@ -127,7 +127,8 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
             )[:3]
             if peaks:
                 pk_str = " / ".join(
-                    f"{b.get('retry_pct',0)}% (frames {_fmt_int(b.get('total',0))}, "
+                    f"{b.get('retry_pct',0)}% ({_fmt_int(b.get('retry', 0))}/"
+                    f"{_fmt_int(b.get('retry_base', b.get('total', 0)))}, "
                     f"MCS {b.get('avg_mcs') or '-'} [{b.get('mcs_breakdown') or '-'}])"
                     for b in peaks
                 )

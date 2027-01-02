@@ -75,6 +75,11 @@ class Frame:
         return self.subtype in DATA_SUBTYPES
 
     @property
+    def is_data_type(self) -> bool:
+        """802.11 데이터 타입 프레임인가 (방송 포함, Null 등 하위 종류 모두)."""
+        return self.subtype in _DATA_TYPE
+
+    @property
     def is_unicast_data(self) -> bool:
         """한 장치 앞으로 보낸 데이터 프레임인가 — 모든 재시도율의 분모다.
 
@@ -82,7 +87,7 @@ class Frame:
         비율이 3~4배 달라진다. 관리 프레임은 재전송되더라도 세지 않는다: 단말이
         이미 떠난 채널의 ProbeResp가 대부분이라 링크 품질을 말해주지 않는다.
         """
-        return self.subtype in _DATA_TYPE and self.ra[1:2] in _UNICAST_DIGITS
+        return self.is_data_type and self.ra[1:2] in _UNICAST_DIGITS
 
     @property
     def is_mgmt(self) -> bool:

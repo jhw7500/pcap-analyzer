@@ -814,10 +814,10 @@
                     x: labels,
                     y: cells.map(c => (c ? c.total : 0)),
                     marker: { color: shades[Math.min(parseInt(nss), shades.length) - 1] },
-                    customdata: cells.map(c => (c ? [c.retry_pct, c.retry] : [0, 0])),
+                    customdata: cells.map(c => (c ? retryRate.countText(c) : '')),
                     hovertemplate:
                         `%{x} · ${nss}SS<br>프레임 %{y:,}`
-                        + '<br>retry %{customdata[0]}% (%{customdata[1]:,})<extra></extra>',
+                        + '<br>%{customdata}<extra></extra>',
                 });
             }
             // NSS를 못 읽은 잔여 프레임 — 스택 합이 막대 총합보다 작아지면 사용자가
@@ -974,7 +974,7 @@
                     head.className = 'text-xs text-gray-400 mb-1';
                     head.textContent = `Peak ${idx + 1}: ${startStr} ~ +${pk.duration}s, ` +
                         `프레임 ${(pk.total || 0).toLocaleString()}, ` +
-                        `retry ${(pk.retry || 0).toLocaleString()}/${retryRate.base(pk).toLocaleString()} (${pk.retry_pct}%)`;
+                        retryRate.countText(pk);
                     wrap.appendChild(head);
                     const div = document.createElement('div');
                     div.style.height = '180px';
@@ -991,13 +991,14 @@
                             type: 'bar', name: '프레임 수',
                             marker: { color: '#3b82f6' },
                             customdata: subs.map(b => [
-                                b.retry || 0, b.retry_pct || 0, b.tx_total || 0, b.mcs_breakdown || '-',
+                                retryRate.countText(b), b.tx_total || 0, b.mcs_breakdown || '-',
                             ]),
                             hovertemplate:
                                 '<b>%{x|%H:%M:%S}</b><br>' +
-                                '프레임: %{y:,} (retry %{customdata[0]:,} / %{customdata[1]}%)<br>' +
-                                '송신: %{customdata[2]:,}<br>' +
-                                'MCS 분포: %{customdata[3]}' +
+                                '프레임: %{y:,}<br>' +
+                                '%{customdata[0]}<br>' +
+                                '송신: %{customdata[1]:,}<br>' +
+                                'MCS 분포: %{customdata[2]}' +
                                 '<extra></extra>',
                         },
                         {
@@ -1029,8 +1030,7 @@
                 y: buckets.map(b => b.total || 0),
                 type: 'bar', marker: { color: '#3b82f6' },
                 customdata: buckets.map(b => [
-                    b.retry || 0,
-                    b.retry_pct || 0,
+                    retryRate.countText(b),
                     b.tx_total || 0,
                     b.mcs_breakdown || '-',
                     (b.avg_mcs ?? '-'),
@@ -1038,10 +1038,11 @@
                 ]),
                 hovertemplate:
                     '<b>%{x|%H:%M:%S}</b><br>' +
-                    '프레임: <b>%{y:,}</b> (retry %{customdata[0]:,} / %{customdata[1]}%)<br>' +
-                    '송신: %{customdata[2]:,}<br>' +
-                    'MCS 분포: %{customdata[3]}<br>' +
-                    '평균 MCS: %{customdata[4]} / Legacy 비율: %{customdata[5]}%' +
+                    '프레임: <b>%{y:,}</b><br>' +
+                    '%{customdata[0]}<br>' +
+                    '송신: %{customdata[1]:,}<br>' +
+                    'MCS 분포: %{customdata[2]}<br>' +
+                    '평균 MCS: %{customdata[3]} / Legacy 비율: %{customdata[4]}%' +
                     '<extra></extra>',
             }], {
                 ...DARK,
@@ -1062,7 +1063,7 @@
                 marker: { color: '#f59e0b', size: 5 },
                 customdata: buckets.map(b => [
                     b.total || 0,
-                    b.retry || 0,
+                    retryRate.countText(b),
                     b.mcs_breakdown || '-',
                     (b.avg_mcs ?? '-'),
                     (b.legacy_pct ?? 0),
@@ -1071,7 +1072,8 @@
                 hovertemplate:
                     '<b>%{x|%H:%M:%S}</b><br>' +
                     'Retry율: <b>%{y}%</b><br>' +
-                    '프레임: %{customdata[0]:,} (retry %{customdata[1]:,})<br>' +
+                    '%{customdata[1]}<br>' +
+                    '프레임: %{customdata[0]:,}<br>' +
                     '송신: %{customdata[5]:,}<br>' +
                     'MCS 분포: %{customdata[2]}<br>' +
                     '평균 MCS: %{customdata[3]} / Legacy 비율: %{customdata[4]}%' +

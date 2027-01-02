@@ -30,8 +30,8 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
 
     all_mins = sorted(min_total.keys())
 
-    lines.append(f"{'Time':>12} | {'Total':>7} | {'Retry':>7} | {'R%':>5} | {'Ctrl':>5} | {'Ctrl(R)':>7} | Bar(Retry)")
-    lines.append("-" * 75)
+    lines.append(f"{'Time':>12} | {'Total':>7} | {'Data':>7} | {'Retry':>7} | {'R%':>5} | {'Ctrl':>5} | {'Ctrl(R)':>7} | Bar(Retry)")
+    lines.append("-" * 85)
 
     for minute in all_mins:
         ts = _time.strftime("%H:%M", _time.localtime(minute * 60))
@@ -39,9 +39,10 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         r = min_retry[minute]
         c = min_ctrl[minute]
         cr = min_ctrl_retry[minute]
-        rpct = retry_rate(r, min_base[minute])
+        data = min_base[minute]
+        rpct = retry_rate(r, data)
         bar = "#" * min(int(r / 100), 40)
-        lines.append(f"{ts:>12} | {t:>7,} | {r:>7,} | {rpct:>4.0f}% | {c:>5} | {cr:>7} | {bar}")
+        lines.append(f"{ts:>12} | {t:>7,} | {data:>7,} | {r:>7,} | {rpct:>4.0f}% | {c:>5} | {cr:>7} | {bar}")
 
     hotspots = [(m, min_retry[m]) for m in all_mins if min_retry[m] > 1000]
     if hotspots:
