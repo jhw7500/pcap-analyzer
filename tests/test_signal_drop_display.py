@@ -45,6 +45,16 @@ def test_prompt_says_swings_are_not_drops():
     assert "신호 절벽" not in prompt
 
 
+def test_drops_that_may_have_lasted_are_listed_apart(tmp_path):
+    drops = {"cliffs": [], "momentary": {"count": 0, "max_db": 0}, "unclear": [{"epoch": 1000, "drop_db": 12}] * 3}
+    why = "천천히 떨어졌거나 앞뒤로 신호가 드문드문 잡힘"
+    assert f"이어졌을 수 있는 하락: 3회 ({why})" in _report(drops)
+    assert f"이어졌을 수 있는 하락 STA1: 3회 (급강하로 단정할 수 없음 — {why})" in build_review_prompt(_structured(drops))
+    assert "이어졌을 수 있는 하락 3회" in _cards(tmp_path, drops)
+    for text in (_report(drops), build_review_prompt(_structured(drops)), _cards(tmp_path, drops)):
+        assert "순간 흔들림" not in text
+
+
 def test_device_card_shows_swings(tmp_path):
     assert "순간 흔들림 1,802회 (최대 37dB, 참고)" in _cards(tmp_path, SWINGS)
 
@@ -54,7 +64,7 @@ def test_device_card_shows_swings(tmp_path):
 def test_nothing_is_added_without_swings(tmp_path, drops):
     """예전 결과에는 참고 수치가 없다 — 화면과 리포트가 전과 같아야 한다."""
     for text in (_report(drops), build_review_prompt(_structured(drops)), _cards(tmp_path, drops)):
-        assert "순간 흔들림" not in text
+        assert "순간 흔들림" not in text and "이어졌을 수 있는" not in text
 
 
 def test_old_result_still_lists_its_drops():

@@ -1,13 +1,15 @@
-"""RSSI 급강하 탐지 — 이어진 하락은 급강하로, 순간 흔들림은 참고 수치로 낸다."""
-from bisect import bisect_right
+"""RSSI 급강하 탐지 — 이어진 하락은 급강하로, 돌아온 흔들림은 참고 수치로 낸다."""
+from bisect import bisect_left, bisect_right
 from statistics import median
 from typing import Any, Dict, List, Optional
 
 DROP_DB = 10
-# 급강하는 앞뒤 이만큼의 초를 비교한다. 여섯 초가 MAX_SPAN_SEC보다 넓게 흩어져 있으면
-# 그 사이를 보지 못한 것이므로 비교하지 않는다.
+# 급강하는 앞뒤 이만큼의 초를 비교한다.
 SIDE_SEC = 3
-MAX_SPAN_SEC = 8
+# 이보다 오래 안 보인 사이에 무슨 일이 있었는지는 모른다 — 그 너머와는 비교하지 않는다.
+MAX_GAP_SEC = 5
+# 하락의 시작과 끝을 짚을 때 앞뒤 수준과 이만큼 차이 나는 초까지 같은 수준으로 본다.
+EDGE_DB = 3
 
 
 def _drop_from(point: Dict[str, Any]) -> Optional[float]:
@@ -31,29 +33,57 @@ def _drop_to(point: Dict[str, Any]) -> Optional[float]:
     return point.get("rssi") if value is None else value
 
 
-def _sustained_drops(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _level(points: List[Dict[str, Any]], k: int, step: int) -> List[float]:
+    """k번째 초부터 step 방향으로, 끊기지 않고 본 최대 3초의 신호."""
+    level = [points[k]["rssi"]]
+    while (len(level) < SIDE_SEC and 0 <= k + step < len(points)
+           and abs(points[k + step]["epoch"] - points[k]["epoch"]) <= MAX_GAP_SEC):
+        k += step
+        level.append(points[k]["rssi"])
+    return level
+
+
+def _fell_fast(high: List[Dict[str, Any]], low: List[Dict[str, Any]]) -> bool:
+    """5초 안에 10dB가 떨어졌는가 — 드문드문 잡힌 장치는 비교하는 초들이 더 넓게 퍼져 있다."""
+    return any(round(h["rssi"] - v["rssi"], 1) >= DROP_DB and v["epoch"] - h["epoch"] <= MAX_GAP_SEC
+               for h in high for v in low)
+
+
+def _sustained_drops(points: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """앞뒤 3초의 중간값이 10dB 이상 떨어진 곳. 한 번의 하락은 한 건이다.
 
     순간 하락으로 세면 평소의 흔들림(1초 안에서 15dB 안팎)만으로도 장치마다 분당
     스무 건 넘게 잡혀, 모든 장치에 '신호 급강하 높음'이 붙는다.
     """
-    points = [p for p in timeline if p.get("rssi") is not None]
     cliffs: List[Dict[str, Any]] = []
-    last = None
+    first = last = -len(points)
     for i in range(SIDE_SEC, len(points) - SIDE_SEC + 1):
-        sides = points[i - SIDE_SEC:i + SIDE_SEC]
-        before = median(p["rssi"] for p in sides[:SIDE_SEC])
-        after = median(p["rssi"] for p in sides[SIDE_SEC:])
-        if round(before - after, 1) < DROP_DB or sides[-1]["epoch"] - sides[0]["epoch"] > MAX_SPAN_SEC:
+        high, low = _level(points, i - 1, -1), _level(points, i, 1)
+        before, after = median(high), median(low)
+        if (round(before - after, 1) < DROP_DB or min(len(high), len(low)) < SIDE_SEC
+                or not _fell_fast(points[i - SIDE_SEC:i], points[i:i + SIDE_SEC])):
             continue
-        if last is None or i - last > SIDE_SEC:
-            cliffs.append({"epoch": points[i]["epoch"], "rssi_before": before, "rssi_after": after})
+        if i - last > SIDE_SEC:
+            first = i
+            cliffs.append({"rssi_before": before, "rssi_after": after})
         c = cliffs[-1]
         last = i
         c["rssi_after"] = min(c["rssi_after"], after)
         c["drop_db"] = round(c["rssi_before"] - c["rssi_after"], 1)
-        c["duration_sec"] = round(max(0, points[i - 1]["epoch"] - c["epoch"]), 2)
+        # 아직 높던 마지막 초부터 다 떨어진 첫 초까지 — 떨어진 순간이 이 안에 있다.
+        end = next(k for k in range(first, len(points)) if points[k]["rssi"] <= c["rssi_after"] + EDGE_DB)
+        start = next(k for k in range(end - 1, -1, -1) if points[k]["rssi"] >= c["rssi_before"] - EDGE_DB)
+        c["epoch"] = points[start]["epoch"]
+        c["duration_sec"] = round(points[end]["epoch"] - c["epoch"], 2)
     return cliffs
+
+
+def _came_back(points: List[Dict[str, Any]], i: int, j: int) -> bool:
+    """i번째 초에서 j번째 초로 떨어진 신호가 곧 제 수준으로 돌아왔는가."""
+    before, after = _level(points, i, -1), _level(points, j, 1)
+    if i == j and len(before) == len(after) == 1:
+        return False  # 앞뒤가 비어 있어 돌아왔는지 볼 수 없다
+    return round(median(before) - median(after), 1) < DROP_DB
 
 
 def _momentary_drops(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -119,21 +149,37 @@ def _momentary_drops(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def analyze_signal_cliffs(signal_data: Dict[str, Any]) -> Dict[str, Any]:
-    """STA별 급강하 목록과, 급강하가 아닌 순간 흔들림의 횟수·최대 폭."""
+    """STA별 급강하 목록(cliffs)과, 급강하로 세지 않은 순간 하락.
+
+    순간 하락 가운데 신호가 돌아온 것은 흔들림으로 횟수와 최대 폭만 낸다(momentary).
+    돌아왔다고 말할 수 없는 것 — 급강하 기준보다 천천히 떨어졌거나 앞뒤로 신호가
+    드문드문 잡힌 것 — 은 흔들림이라고 하지 않고 시각과 함께 따로 낸다(unclear).
+    """
     result = {}
     for sta_name, sta_info in signal_data.get("stas", {}).items():
         timeline = sta_info.get("rssi_timeline", [])
         if len(timeline) < 10:
             result[sta_name] = {"cliffs": []}
             continue
-        cliffs = _sustained_drops(timeline)
-        momentary = [
-            m["drop_db"] for m in _momentary_drops(timeline)
-            if not any(m["epoch"] <= c["epoch"] + c["duration_sec"]
-                       and c["epoch"] <= m["epoch"] + m["duration_sec"] for c in cliffs)
-        ]
+        points = [p for p in timeline if p.get("rssi") is not None]
+        epochs = [p["epoch"] for p in points]
+        cliffs = _sustained_drops(points)
+        swings: List[float] = []
+        unclear: List[Dict[str, Any]] = []
+        k = 0  # 둘 다 시간순이라 지나간 급강하는 다시 볼 필요가 없다
+        for m in sorted(_momentary_drops(points), key=lambda m: m["epoch"]):
+            end = m["epoch"] + m["duration_sec"]
+            while k < len(cliffs) and cliffs[k]["epoch"] + cliffs[k]["duration_sec"] < m["epoch"]:
+                k += 1
+            if k < len(cliffs) and cliffs[k]["epoch"] <= end:
+                continue  # 이미 급강하로 셌다
+            if _came_back(points, bisect_left(epochs, m["epoch"]), bisect_right(epochs, end) - 1):
+                swings.append(m["drop_db"])
+            else:
+                unclear.append(m)
         result[sta_name] = {
             "cliffs": cliffs,
-            "momentary": {"count": len(momentary), "max_db": max(momentary, default=0)},
+            "momentary": {"count": len(swings), "max_db": max(swings, default=0)},
+            "unclear": unclear,
         }
     return result

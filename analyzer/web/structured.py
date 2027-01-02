@@ -1096,8 +1096,10 @@ _WIRED_LOSS_WINDOW_SEC = 2.0
 _WIRED_LOSS_MAX_STREAKS = 20
 
 
-def _cliffs_overlapping_window(signal_cliffs, win, allow_names=None):
+def _cliffs_overlapping_window(signal_cliffs, win, allow_names=None, kind="cliffs"):
     """cliff 중 시간 구간이 손실 창과 겹치는 것들. [(sta_name, cliff), ...].
+
+    kind="unclear"면 급강하로 단정하지 못한 하락을 본다.
 
     allow_names가 주어지면 그 STA 이름들의 cliff만 본다 — 대상 STA가 특정된
     경우 무관한 STA의 절벽이 이 STA의 유선 손실을 이상 징후로 둔갑시키면 안 된다.
@@ -1116,7 +1118,7 @@ def _cliffs_overlapping_window(signal_cliffs, win, allow_names=None):
             continue
         if not isinstance(sc, dict):
             continue
-        for c in sc.get("cliffs") or []:
+        for c in sc.get(kind) or []:
             if not isinstance(c, dict):
                 continue
             c_start = c.get("epoch")
@@ -1547,6 +1549,14 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
                 "action": "그 시각의 무선 캡처가 비었는지, 장치가 다른 채널에 있었는지 확인하세요.",
             }
             refs = [f.number for f in scoped or in_win]
+        elif falls := _cliffs_overlapping_window(signal_cliffs, win, cliff_names, "unclear"):
+            issue = {
+                "severity": "medium", "category": issue_category,
+                "msg": (f"{head} — 구간 내 이어졌을 수 있는 신호 하락 {len(falls)}건 (급강하로 단정할 수 없음, "
+                        f"로밍·재전송 폭주는 찾지 못함, 프레임 {len(scoped)}건, {sta_label})"),
+                "action": "통합 타임라인에서 그 구간의 RSSI를 확인하고, 유선과 AP 상위단도 함께 확인하세요.",
+            }
+            refs = sorted(_cliff_frame_refs(falls, signal_stas, frames, index)) or [f.number for f in scoped]
         else:
             issue = {
                 "severity": "medium", "category": issue_category,
@@ -1960,8 +1970,14 @@ def _structured_diagnosis(
         refs, window = ev.ping_loss_evidence(evidence_items)
         basis_label = LOSS_BASIS_LABELS.get(loss_basis, "")
         metric_label = LOSS_METRIC_LABELS.get(loss_metric, "Ping Loss")
+        # 손실률은 네트워크 전체의 값이지만 잃은 ping이 어느 장치의 것인지는 프레임이 안다.
+        lost = set(refs)
+        macs = {m for f in frames if f.number in lost for m in (f.ta, f.ra)} if lost else set()
+        stas = signal.get("stas") or {}
+        losers = sorted(macs & {s.get("mac") for s in stas.values() if isinstance(s, dict)})
         _add_net_issue(
             {
+                **({"sta_macs": losers} if losers else {}),
                 "severity": "high",
                 "category": "Ping",
                 "msg": f"{metric_label} {loss_pct_used}%" + (

@@ -128,6 +128,19 @@ def test_signal_cliff_overlap_alone_triggers_high():
     assert c["refs"] == [5]
 
 
+def test_fall_that_may_have_lasted_is_named_without_raising_severity():
+    """급강하로 단정하지 못한 하락이 창 안에 있으면 "이상 징후 없음"이라고 하지 않는다."""
+    frames = [_ping_anchor(number=5, epoch=1005.2), make_frame(number=6, epoch=1007.5, subtype="40")]
+    fall = {"epoch": 1005.0, "duration_sec": 1.0, "drop_db": 12}
+    for name, named in (("STA1(0002)", True), ("STA2(0003)", False)):  # 다른 장치의 하락은 세지 않는다
+        cliffs = {name: {"cliffs": [], "unclear": [fall]}}
+        c, = _ground_truth_issue_candidates(GT, frames, cliffs, SIGNAL_STAS)
+        assert c["issue"]["severity"] == "medium"
+        assert ("이어졌을 수 있는 신호 하락 1건" in c["issue"]["msg"]) == named
+        assert ("이상 징후 없음" in c["issue"]["msg"]) != named
+        assert c["refs"] == ([5] if named else [5, 6])
+
+
 def test_signal_cliff_outside_window_not_counted():
     """cliff 시간 구간이 손실 창과 안 겹치면 무시된다."""
     frames = [_ping_anchor(number=5, epoch=1005.2)]

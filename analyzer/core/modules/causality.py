@@ -38,7 +38,7 @@ MIN_CLUSTER_SIZE = 2
 # 구간으로 가져 캡처 전체에 걸치는데, 그런 구간은 무엇과도 겹쳐 근거가 되지 못한다.
 MAX_TIE_SEC = 60
 # 네트워크 전체 합계 — 다른 장치의 몫이 섞여 있고, 장치별 신호가 따로 있다.
-NETWORK_TOTALS = {SIG_HIGH_RETRY, SIG_SLOW_ROAMING}
+NETWORK_TOTALS = {SIG_HIGH_RETRY, SIG_SLOW_ROAMING, SIG_LEGACY_HEAVY}
 # confidence 산출 파라미터.
 CONF_BASE = 0.5
 CONF_PER_SIGNAL = 0.15
@@ -144,10 +144,12 @@ def _collect_signals(
     - STA signals: sta_diags의 issues 중 signal_type+time_window 보유. 같은
       STA 기준 결합이 인과 신호로 가장 의미 있음.
     - Network signals: diagnosis["issues"](all_issues) 중 sta_diags 카테고리가
-      아닌 순수 네트워크 항목(ping loss, 네트워크 retry, 지연 구간, 이상 등).
+      아닌 순수 네트워크 항목(ping loss, 지연 구간, 이상 등). 전체 합계인
+      항목(NETWORK_TOTALS)은 뺀다.
       sta_diags 승격 항목은 category가 STA name과 일치해 자연 분리된다.
-      network signal은 STA 무관이라 cluster 후처리(cross-attach)에서 시간
-      윈도우가 겹치는 STA cluster에 추가 신호로 합류시킨다.
+      network signal은 cluster 후처리(cross-attach)에서 시간 윈도우가 겹치는
+      STA cluster에 추가 신호로 합류시킨다. 대상 장치(sta_macs)를 알면 그
+      장치에만 붙인다.
 
     각 signal dict 구조:
         {
@@ -265,7 +267,7 @@ def _attach_network_signals(
     """
     for ns in net_signals:
         for cl in clusters:
-            # 대상 장치를 아는 사건(유선 손실)은 그 장치에만 붙인다.
+            # 대상 장치를 아는 사건(ping 손실)은 그 장치에만 붙인다.
             if ns.get("sta_macs") and cl[0].get("sta_mac") not in ns["sta_macs"]:
                 continue
             if any(_overlap_ratio(ns["time_window"], m["time_window"])
@@ -370,7 +372,7 @@ def build_correlations(
     """진단 결과에서 시간 동기 결합 결론을 산출.
 
     STA 단위 signal로 그리디 클러스터링 후, 네트워크 레벨 signal(ping loss,
-    네트워크 retry, 지연 구간, 이상 등)은 시간 윈도우가 겹치는 STA cluster에
+    지연 구간, 이상 등)은 시간 윈도우가 겹치는 STA cluster에
     추가 신호로 cross-attach. cluster 안 distinct signal_type 수가
     MIN_CLUSTER_SIZE 이상일 때만 correlation을 만든다.
 

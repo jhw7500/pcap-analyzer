@@ -1,4 +1,6 @@
 """웹 시각화 분석 모듈 테스트."""
+import time
+
 from analyzer.core.indexer import FrameIndex
 from analyzer.web.delay_analysis import analyze_delays
 from analyzer.web.anomaly_frames import detect_anomalies
@@ -229,6 +231,18 @@ class TestCliffEvidence:
         assert set(refs) == {1, 2}
         assert window == {"start_epoch": 1000.2, "end_epoch": 1000.2}
 
+    def test_frames_and_window_cover_the_whole_drop(self):
+        """급강하는 떨어진 뒤 3초까지 보고 판정하므로 구간도 그때까지다."""
+        frames = [make_frame(number=i, epoch=1000.0 + i, ta=STA1, ra=AP1) for i in range(20)]
+        cliffs = [{"epoch": 1012, "duration_sec": 1, "drop_db": 15}, {"epoch": 1003, "duration_sec": 2, "drop_db": 15}]
+        refs, window = cliff_evidence(STA1, cliffs, frames, self._index(frames))
+        assert refs == [2, 3, 4, 5, 6, 11, 12, 13, 14]
+        assert window == {"start_epoch": 1003.0, "end_epoch": 1016.0}
+        # 긴 하락 안에 짧은 하락이 들어 있어도 긴 쪽의 끝까지 본다.
+        cliffs = [{"epoch": 1004, "duration_sec": 8, "drop_db": 15}, {"epoch": 1005, "duration_sec": 1, "drop_db": 15}]
+        refs, _ = cliff_evidence(STA1, cliffs, frames, self._index(frames))
+        assert refs == list(range(3, 14))
+
     def test_empty_cliffs_returns_empty(self):
         frames = [make_frame(number=1, epoch=1000.0, ta=STA1, ra=AP1)]
         idx = self._index(frames)
@@ -268,9 +282,9 @@ class TestNetworkLegacyEvidence:
         assert network_legacy_evidence(frames, idx) == ([], None)
 
 
-def _seconds(*levels, swing=0, start=1000):
-    """1초마다 평균이 levels이고 그 안에서 위아래로 swing만큼 흔들리는 신호."""
-    return [{"epoch": start + i, "rssi": float(v), "rssi_min": v - swing, "rssi_max": v + swing, "n": 50}
+def _seconds(*levels, swing=0, start=1000, step=1):
+    """step초마다 평균이 levels이고 그 안에서 위아래로 swing만큼 흔들리는 신호."""
+    return [{"epoch": start + i * step, "rssi": float(v), "rssi_min": v - swing, "rssi_max": v + swing, "n": 50}
             for i, v in enumerate(levels)]
 
 
@@ -324,6 +338,60 @@ class TestSustainedDrop:
         r = _cliffs(_seconds(*[-50] * 10) + _seconds(*[-70] * 10, start=1100))
         assert r["cliffs"] == [] and r["momentary"]["count"] == 0
 
+    def test_station_seen_every_few_seconds_is_compared(self):
+        for step in (2, 5):
+            r = _cliffs(_seconds(*[-50] * 10, *[-85] * 10, step=step))
+            assert [c["drop_db"] for c in r["cliffs"]] == [35]
+            assert r["momentary"]["count"] == 0 and r["unclear"] == []
+
+    def test_gentle_slide_of_a_rarely_seen_station_is_not_a_drop(self):
+        """5초마다 5dB — 비교하는 초들이 25초에 걸쳐 있어 중간값 차이는 10dB를 넘는다."""
+        r = _cliffs(_seconds(*[-50] * 6, *range(-55, -80, -5), *[-80] * 6, step=5))
+        assert r == {"cliffs": [], "momentary": {"count": 0, "max_db": 0}, "unclear": []}
+
+    def test_drop_with_too_little_around_it_is_not_called_a_swing(self):
+        """앞뒤로 몇 초씩 안 보이면 이어졌는지 모른다 — 흔들림이라고도 하지 않는다."""
+        r = _cliffs(_seconds(*[-50] * 9) + _seconds(-50, -85, start=1020) + _seconds(*[-85] * 9, start=1040))
+        assert r["cliffs"] == [] and r["momentary"]["count"] == 0
+        assert [(u["epoch"], u["drop_db"]) for u in r["unclear"]] == [(1020, 35)]
+        # 1초 안에서 벌어졌고 앞뒤 5초가 비어 있다.
+        r = _cliffs(_seconds(*[-60] * 10) + _seconds(-60, swing=10, start=1020) + _seconds(*[-60] * 9, start=1040))
+        assert r["momentary"]["count"] == 0 and len(r["unclear"]) == 1
+
+    def test_slower_slide_is_not_called_a_swing(self):
+        """초당 3dB씩 10초 — 앞뒤 3초의 차이는 9dB뿐이지만 30dB가 떨어져 돌아오지 않는다."""
+        r = _cliffs(_seconds(*[-50] * 10, *range(-53, -80, -3), *[-80] * 10))
+        assert r["cliffs"] == [] and r["momentary"]["count"] == 0 and r["unclear"]
+
+    def test_swings_around_a_lasting_drop_are_sorted_out(self):
+        r = _cliffs(_seconds(*[-50] * 10, -70, *[-50] * 10, *[-65] * 10, -85, *[-65] * 10, *[-80] * 10))
+        assert len(r["cliffs"]) == 2 and r["unclear"] == []
+        assert r["momentary"] == {"count": 2, "max_db": 20}
+
+    def test_swing_inside_an_earlier_drop_is_not_counted_again(self):
+        t = _seconds(*[-50] * 10, -62, *[-75] * 10, *[-90] * 10)
+        t[11].update(rssi_min=-85, rssi_max=-70)  # 첫 급강하가 끝나는 초 안에서도 흔들렸다
+        r = _cliffs(t)
+        assert len(r["cliffs"]) == 2 and r["momentary"]["count"] == 0 and r["unclear"] == []
+
+    def test_long_capture_with_many_drops_stays_fast(self):
+        """급강하와 흔들림이 모두 많아도 걸리는 시간은 길이에 비례한다."""
+        def took(n):
+            timeline = _seconds(*([-50] * 4 + [-70] * 4) * n, swing=10)
+            start = time.process_time()
+            assert len(_cliffs(timeline)["cliffs"]) == n
+            return time.process_time() - start
+        small = max(min(took(500) for _ in range(3)), 0.005)
+        assert min(took(4000) for _ in range(2)) < 24 * small  # 길이는 8배, 전수 비교면 50배를 넘는다
+
+    def test_event_runs_from_the_last_high_second_to_the_first_low_one(self):
+        # 떨어지는 초가 반씩 섞여 중간값이 되어도 구간에는 떨어진 순간이 들어 있다.
+        c, = _cliffs(_seconds(*[-50] * 10, -62, *[-75] * 10))["cliffs"]
+        assert (c["epoch"], c["duration_sec"]) == (1009, 2)
+        # 그 앞이 낮았다가 올라온 뒤라 늦게 기준을 넘어도 떨어지기 직전 초에서 시작한다.
+        c, = _cliffs(_seconds(*[-59] * 8, -50, -50, *[-62] * 10))["cliffs"]
+        assert (c["epoch"], c["duration_sec"]) == (1009, 1)
+
     def test_seconds_without_a_level_are_skipped(self):
         t = _seconds(*[-50] * 10, *[-65] * 10)
         t[4]["rssi"] = t[4]["rssi_min"] = t[4]["rssi_max"] = None
@@ -340,11 +408,11 @@ class TestMomentaryDrop:
         # 이웃 묶음과의 차이는 10dB에 못 미치고, 한 묶음 안의 최대·최소만 12dB 벌어진다.
         t = _seconds(*[-58] * 12)
         t[5] = {"epoch": 1005, "rssi": -56, "rssi_min": -62, "rssi_max": -50}
-        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 12}}
+        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 12}, "unclear": []}
 
     def test_drop_hidden_by_the_average(self):
         t = _seconds(*[-50] * 12) + [{"epoch": 1012, "rssi": -52.0, "rssi_min": -70, "rssi_max": -50}]
-        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 20}}
+        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 20}, "unclear": []}
 
     def test_lasting_drop_is_not_counted_twice(self):
         """하강 도중의 묶음은 최대·최소 차이도 크다 — 급강하로 이미 센 구간은 뺀다."""
@@ -355,7 +423,7 @@ class TestMomentaryDrop:
         assert len(r["cliffs"]) == 1 and r["momentary"]["count"] == 0
 
     def test_steady_signal_has_none(self):
-        assert _cliffs(_seconds(*[-50] * 12)) == {"cliffs": [], "momentary": {"count": 0, "max_db": 0}}
+        assert _cliffs(_seconds(*[-50] * 12)) == {"cliffs": [], "momentary": {"count": 0, "max_db": 0}, "unclear": []}
 
 
 class TestReportLossBasis:

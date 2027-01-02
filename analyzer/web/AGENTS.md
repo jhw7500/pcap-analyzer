@@ -13,7 +13,7 @@
 | `structured.py` | raw Frame → dashboard용 structured dict 변환. `_structured_overview/signal/ping/roaming/per_second/device_stats/diagnosis` 7개 함수 + `PING_MATCH_WINDOW_SEC` 상수. `pipeline.py`가 이 모듈을 호출하며 backward-compat을 위해 re-export. |
 | `delay_analysis.py` | Ping RTT/loss 데이터에서 지연 구간(delay zone) 탐지. 이동 평균 기반 고RTT 탐지 + loss 포인트 그룹화 + 원인 추정(로밍/고retry/불명). |
 | `anomaly_frames.py` | DeAuth/DisAssoc, 과도한 ProbeReq, ARP storm 등 이상 프레임 이벤트 탐지. 심각도(high/medium/low) 분류. |
-| `signal_cliff.py` | STA별 RSSI 급강하 탐지 — 앞뒤 3초의 중간값이 10dB 이상 떨어진 곳만 `cliffs`로 낸다. 5초 안에서 10dB 이상 벌어진 순간 흔들림은 횟수와 최대 폭만 `momentary`에 참고로 남긴다. |
+| `signal_cliff.py` | STA별 RSSI 급강하 탐지 — 앞뒤 3초의 중간값이 10dB 이상 떨어진 곳만 `cliffs`로 낸다. 5초 안에서 10dB 이상 벌어졌다 돌아온 순간 흔들림은 횟수와 최대 폭만 `momentary`에 참고로 남기고, 돌아왔는지 확인되지 않은 하락은 `unclear`에 시각과 함께 남긴다. |
 
 ## For AI Agents
 
