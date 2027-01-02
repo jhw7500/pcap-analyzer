@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 
 from app import app
 
-client = TestClient(app, raise_server_exceptions=False)
+# 설정을 저장할 수 있는 서버 PC의 화면으로 접속한다.
+client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000), raise_server_exceptions=False)
 
 FORM = {"ai_provider": "", "ai_api_key": "", "ai_model": "", "ai_auto_review": ""}
 EMPTY_PCAP = (

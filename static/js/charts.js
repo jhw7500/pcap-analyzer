@@ -337,17 +337,17 @@
             if (!d.ips || d.ips.length === 0) {
                 ipCell = '<span class="text-gray-600">-</span>';
             } else {
-                const primary = `<span class="text-white">${d.ips[0]}</span>`;
+                const primary = `<span class="text-white">${escapeHtml(d.ips[0])}</span>`;
                 const secondary = d.ips.length > 1
                     ? ` <span class="text-gray-500 text-xs" title="추가 관찰된 IP (broadcast/forwarded 가능)">+${d.ips.length - 1}</span>`
                     : '';
                 ipCell = primary + secondary;
             }
             return `<tr class="border-b border-gray-700/50">
-                <td class="py-2 font-mono">${d.name}</td>
-                <td class="py-2 text-gray-400 font-mono text-xs">${d.mac}</td>
-                <td class="py-2 font-mono text-xs" title="${(d.ips || []).join(', ')}">${ipCell}</td>
-                <td class="py-2"><span class="px-2 py-0.5 rounded text-xs ${d.role === 'AP' ? 'bg-green-900 text-green-300' : 'bg-blue-900 text-blue-300'}">${d.role}</span></td>
+                <td class="py-2 font-mono">${escapeHtml(d.name)}</td>
+                <td class="py-2 text-gray-400 font-mono text-xs">${escapeHtml(d.mac)}</td>
+                <td class="py-2 font-mono text-xs" title="${escapeHtml((d.ips || []).join(', '))}">${ipCell}</td>
+                <td class="py-2"><span class="px-2 py-0.5 rounded text-xs ${d.role === 'AP' ? 'bg-green-900 text-green-300' : 'bg-blue-900 text-blue-300'}">${escapeHtml(d.role)}</span></td>
                 <td class="py-2 text-right">${d.count.toLocaleString()}</td>
             </tr>`;
         }).join('');
@@ -364,7 +364,7 @@
             chTable.innerHTML = byChannel.map(c =>
                 `<tr class="border-b border-gray-700/50">
                     <td class="py-2 font-mono">CH ${c.channel != null ? c.channel : '?'}</td>
-                    <td class="py-2">${c.band || '-'}</td>
+                    <td class="py-2">${escapeHtml(c.band || '-')}</td>
                     <td class="py-2 text-gray-400">${c.freq} MHz</td>
                     <td class="py-2 text-right">${(c.frames || 0).toLocaleString()}</td>
                 </tr>`
@@ -516,8 +516,8 @@
                 `<tr class="border-b border-gray-700/50 ${s.is_slow ? 'text-red-400' : ''}">
                     <td class="py-1">${i + 1}</td>
                     <td class="py-1 font-mono text-xs">${typeof s.auth_epoch === 'number' ? fmtTime(s.auth_epoch) : (typeof s.assoc_epoch === 'number' ? fmtTime(s.assoc_epoch) : '-')}</td>
-                    <td class="py-1 font-mono text-xs">${s.sta_name}</td>
-                    <td class="py-1 font-mono text-xs">${roamAp(s)}</td>
+                    <td class="py-1 font-mono text-xs">${escapeHtml(s.sta_name)}</td>
+                    <td class="py-1 font-mono text-xs">${escapeHtml(roamAp(s))}</td>
                     <td class="py-1 text-right">${gapCell(s)}</td>
                     <td class="py-1 text-right">${typeof s.four_way_ms === 'number' ? s.four_way_ms.toFixed(1) : '-'}</td>
                     <td class="py-1 text-right font-semibold">${typeof s.total_roam_ms === 'number'
@@ -530,7 +530,7 @@
                               (typeof s.sta_log.scan_ms === 'number' ? ' · 직전 스캔 ' + s.sta_log.scan_ms + 'ms' : '') +
                               ' · 정렬 잔차 ' + s.sta_log.residual_ms + 'ms')}">${s.sta_log.total_ms.toFixed(1)}</span>`
                         : '<span class="text-gray-600">-</span>'}</td>
-                    <td class="py-1">${s.assoc_type}</td>
+                    <td class="py-1">${escapeHtml(s.assoc_type)}</td>
                 </tr>`
             ).join('');
         }
@@ -715,7 +715,7 @@
             : '';
         deviceSelect.innerHTML = sysOpt + allDevNames.map(n => {
             const s = deviceStats[n];
-            return `<option value="${n}">${n} (${s.role}) - ${s.total_frames.toLocaleString()} frames, Retry ${retryRate.text(s)}</option>`;
+            return `<option value="${escapeHtml(n)}">${escapeHtml(n)} (${escapeHtml(s.role)}) - ${s.total_frames.toLocaleString()} frames, Retry ${retryRate.text(s)}</option>`;
         }).join('');
         deviceSelect.addEventListener('change', renderDeviceDetail);
         if (allDevNames.length > 0 || (sysStat && sysStat.total_frames)) renderDeviceDetail();
@@ -1417,7 +1417,7 @@
         if (pingStats && !pingStatsData.count) {
             // 매칭된 RTT 페어가 없을 때 — 캡처 모드 + 손실 요약 안내
             const mode = pingStatsData.capture_mode || 'none';
-            const modeLabel = { bidirectional: '양방향', unidirectional: '단방향', mixed: '혼합', none: '없음' }[mode] || mode;
+            const modeLabel = { bidirectional: '양방향', unidirectional: '단방향', mixed: '혼합', none: '없음' }[mode] || escapeHtml(mode);
             pingStats.innerHTML = `<div class="text-sm text-gray-400 leading-relaxed">
                 <p class="mb-2">매칭된 RTT 페어가 없어 통계를 계산할 수 없습니다.</p>
                 <table class="w-full text-sm">
@@ -1802,16 +1802,16 @@
                 const dirBadge = o.direction === 'request'
                     ? '<span class="bg-blue-900 text-blue-300 px-1.5 py-0.5 rounded text-xs">req</span>'
                     : '<span class="bg-purple-900 text-purple-300 px-1.5 py-0.5 rounded text-xs">reply</span>';
-                const typeBadge = o.icmp_type === '8' ? 'type=8 (echo req)' : (o.icmp_type === '0' ? 'type=0 (echo reply)' : 'type=' + o.icmp_type);
+                const typeBadge = o.icmp_type === '8' ? 'type=8 (echo req)' : (o.icmp_type === '0' ? 'type=0 (echo reply)' : 'type=' + escapeHtml(o.icmp_type));
                 return `<tr class="border-b border-gray-700/30 text-gray-400 hover:bg-gray-700/30">
                     <td class="py-1 px-1">${i + 1}</td>
                     <td class="py-1 px-1">${dirBadge}</td>
                     <td class="py-1 px-1 text-xs text-gray-500">${typeBadge}</td>
-                    <td class="py-1 px-1">${o.seq || '-'}</td>
-                    <td class="py-1 px-1 text-gray-500">${o.ident || '-'}</td>
+                    <td class="py-1 px-1">${escapeHtml(o.seq || '-')}</td>
+                    <td class="py-1 px-1 text-gray-500">${escapeHtml(o.ident || '-')}</td>
                     <td class="py-1 px-1">#${o.frame_num}</td>
-                    <td class="py-1 px-1">${o.time || ''}</td>
-                    <td class="py-1 px-1">${firstIp(o.src)} → ${firstIp(o.dst)}</td>
+                    <td class="py-1 px-1">${escapeHtml(o.time || '')}</td>
+                    <td class="py-1 px-1">${escapeHtml(firstIp(o.src))} → ${escapeHtml(firstIp(o.dst))}</td>
                     <td class="py-1 px-1">${o.has_retry ? 'R' : ''}</td>
                 </tr>`;
             }).join('');
@@ -1993,14 +1993,14 @@
             const replyTime = p.reply_time || '-';
             return `<tr data-fl-idx="${fi}" class="border-b border-gray-700/30 ${rowClass} hover:bg-gray-700/30">
                 <td class="py-1 px-1">${i + 1}</td>
-                <td class="py-1 px-1">${p.seq || '-'}</td>
+                <td class="py-1 px-1">${escapeHtml(p.seq || '-')}</td>
                 <td class="py-1 px-1">${statusBadge}</td>
                 <td class="py-1 px-1">${reqStr}</td>
-                <td class="py-1 px-1">${p.req_time || ''}</td>
+                <td class="py-1 px-1">${escapeHtml(p.req_time || '')}</td>
                 <td class="py-1 px-1">${replyStr}</td>
-                <td class="py-1 px-1">${replyTime}</td>
+                <td class="py-1 px-1">${escapeHtml(replyTime)}</td>
                 <td class="py-1 px-1 text-right ${isLoss ? '' : (p.rtt_ms > 10 ? 'text-yellow-400 font-bold' : '')}">${rttStr}</td>
-                <td class="py-1 px-1">${p.src} \u2192 ${p.dst}</td>
+                <td class="py-1 px-1">${escapeHtml(p.src)} \u2192 ${escapeHtml(p.dst)}</td>
                 <td class="py-1 px-1">${p.has_retry ? 'R' : ''}</td>
             </tr>`;
         }).join('');
@@ -2189,7 +2189,7 @@
                         stroke-dasharray="${Math.PI * 100}" stroke-dashoffset="${Math.PI * 100 * (1 - (health.score ?? 0) / 100)}"
                         transform="rotate(-90 60 60)" stroke-linecap="round"/>
                     <text x="60" y="55" text-anchor="middle" fill="${c}" font-size="28" font-weight="bold">${health.score ?? '–'}</text>
-                    <text x="60" y="75" text-anchor="middle" fill="#9ca3af" font-size="13">${health.grade}</text>
+                    <text x="60" y="75" text-anchor="middle" fill="#9ca3af" font-size="13">${escapeHtml(health.grade)}</text>
                 </svg>
             </div>
             <p class="text-xs text-gray-500 mt-1">네트워크 건강도</p>
@@ -2285,11 +2285,11 @@
                 return `<div class="rounded-lg p-3 border ${style}">
                     <div class="flex items-center gap-2 mb-1">
                         ${badge}
-                        <span class="text-xs text-gray-400">${iss.category}</span>
-                        <span class="text-sm font-medium">${iss.msg}</span>
+                        <span class="text-xs text-gray-400">${escapeHtml(iss.category)}</span>
+                        <span class="text-sm font-medium">${escapeHtml(iss.msg)}</span>
                         ${evidenceBtn}
                     </div>
-                    <div class="text-xs text-gray-400 ml-16">\u{1F527} 조치: ${iss.action}</div>
+                    <div class="text-xs text-gray-400 ml-16">\u{1F527} 조치: ${escapeHtml(iss.action)}</div>
                 </div>`;
             }).join('');
         }
@@ -2331,14 +2331,14 @@
                             data-refs="${refs.join(',')}"
                             title="증거 프레임 ${refs.length}건 보기">\u{1F50D}</button>`
                     : '';
-                return `<div class="${ic} text-xs flex items-center gap-1">\u26A0 <span>${iss.msg}</span>${evidenceBtn}</div>`;
+                return `<div class="${ic} text-xs flex items-center gap-1">\u26A0 <span>${escapeHtml(iss.msg)}</span>${evidenceBtn}</div>`;
             }).join('') || ('retry_base' in m && Object.values(scores).includes(null)
                 ? '<div class="text-gray-400 text-xs">측정한 항목에서는 문제 없음</div>'
                 : '<div class="text-green-400 text-xs">\u2713 정상</div>');
 
             return `<div class="bg-gray-800 rounded-lg p-4 border ${borderC}">
                 <div class="flex justify-between items-center mb-3">
-                    <span class="font-semibold">${sd.name}</span>
+                    <span class="font-semibold">${escapeHtml(sd.name)}</span>
                     <span class="text-2xl font-bold ${textC}">${sd.score ?? '측정 불가'}</span>
                 </div>
                 <div class="space-y-1.5 mb-3">

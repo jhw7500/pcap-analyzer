@@ -149,6 +149,11 @@ def is_offline_assets() -> bool:
     return get("ui_offline_assets", "true").strip().lower() != "false"
 
 
+def admin_password() -> str:
+    """설정 화면을 여는 관리자 비밀번호. 정하지 않았으면 빈 문자열."""
+    return str(get("admin_password") or "").strip()
+
+
 def mask_secret(value: str) -> str:
     """민감값을 UI 노출용으로 마스킹. 빈 값이면 빈 문자열, 짧으면 '저장됨'만."""
     if not value:

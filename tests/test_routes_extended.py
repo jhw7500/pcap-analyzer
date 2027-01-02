@@ -292,8 +292,10 @@ class TestAiPromptRoamingPolicy:
 
 
 class TestSettingsPost:
+    client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
     def test_save_settings(self, config_file):
-        resp = client.post(
+        resp = self.client.post(
             "/settings",
             data={
                 "tshark_path": "",
@@ -313,7 +315,7 @@ class TestSettingsPost:
             json.dumps({"ai_provider": "claude", "ai_model": "m1", "ai_api_key": "k1"}),
             encoding="utf-8",
         )
-        resp = client.post(
+        resp = self.client.post(
             "/settings",
             data={"ai_provider": "", "ai_api_key": "", "ai_model": ""},
             follow_redirects=False,

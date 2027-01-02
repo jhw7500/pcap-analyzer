@@ -652,7 +652,7 @@ def extract_frames(
                 print(f"  {line}", file=sys.stderr)
         else:
             print("[ERROR] tshark stderr (empty)", file=sys.stderr)
-        print(f"[ERROR] 호출 명령: {' '.join(cmd)}", file=sys.stderr)
+        print(f"[ERROR] 호출 명령: {hide_wpa_key(' '.join(cmd), cmd)}", file=sys.stderr)
 
     _cleanup_stderr_file(stderr_file)
     kept = _drop_stray_frames(frames)
