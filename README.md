@@ -156,7 +156,7 @@ CDN을 쓰려면(온라인 전용) 설정 페이지에서 "오프라인 에셋 �
 | 분할 캡처 업로드가 "mergecap이 필요합니다"로 거부 | `mergecap` 미설치. `apt install wireshark-common` 또는 `PCAP_MERGECAP_PATH`로 경로 지정. 파일 하나만 올리면 필요 없다. |
 | 디스크 여유가 적은 호스트 | 분석 중 임시 pcap이 최대 8GB(요청 합계 상한)까지 쓰인다. 여유가 적으면 `max_upload_mb`를 낮춰 잡을 것. |
 | "프레임을 추출하지 못했습니다" | tshark 버전 호환성 문제 가능. 결과 JSON의 `tshark_version` 확인. 4.x 권장. |
-| "앞선 분석을 기다리는 중..." | 동시에 도는 분석이 상한에 찼다. 차례가 오면 시작한다. 서버 메모리가 넉넉하면 `PCAP_MAX_CONCURRENT_ANALYSES`를 높인다. |
+| "앞선 분석을 기다리는 중..." | 동시에 도는 분석이 상한에 찼다. 차례가 오면 시작한다. 창을 닫아도 줄에 남아 분석되고 결과는 목록에 나온다. 모두 멈추려면 서버에서 `curl -X POST http://localhost:8000/api/cancel`. 서버 메모리가 넉넉하면 `PCAP_MAX_CONCURRENT_ANALYSES`를 높인다. |
 | 분석이 멈춰 보임 | 수백만 프레임 pcap은 시간이 걸림. `/api/progress`로 확인. |
 | 로밍이 감지되지 않음 | 캡처 시작 시점이 AP 전환 뒤라 Auth 프레임이 없을 수 있음. |
 

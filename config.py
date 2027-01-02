@@ -1,4 +1,5 @@
 """설정 관리 — JSON 파일 + 환경변수 폴백."""
+import errno
 import json
 import os
 import platform
@@ -69,6 +70,9 @@ _REPLACE_WAIT_SEC = 0.05
 def write_text_atomic(path: Path, text: str) -> None:
     """옆에 다 쓴 뒤 이름을 바꿔, 중간에 끊겨도 원래 파일이 그대로 남게 한다."""
     target = path.resolve()
+    # 이름 바꾸기는 폴더 권한만 본다. 일부러 읽기 전용으로 둔 파일은 전처럼 거부한다.
+    if target.exists() and not os.access(target, os.W_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(target))
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "x", encoding="utf-8") as f:
@@ -90,9 +94,10 @@ def write_text_atomic(path: Path, text: str) -> None:
         raise
 
 
-def set_value(key: str, value: str) -> None:
+def set_values(values: dict) -> None:
+    """한 번에 저장해, 끊겨도 새 값과 예전 값이 섞이지 않게 한다."""
     data = _read_file()  # 읽지 못한 파일을 빈 설정으로 덮어쓰지 않는다
-    data[key] = value
+    data.update(values)
     write_text_atomic(CONFIG_PATH, json.dumps(data, indent=2, ensure_ascii=False))
 
 

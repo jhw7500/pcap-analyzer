@@ -87,6 +87,7 @@ FILTERS=(
     --exclude=*.pcap
     --exclude=*.pcapng
     --exclude=config.local.json   # 로컬 설정 (Windows 측 자체 보존)
+    --exclude=.config.local.json.*.tmp   # 저장이 끊기면 남는 임시 파일 (비밀번호·API 키 포함)
 )
 
 # ── 실행 ─────────────────────────────────────────────────────────────

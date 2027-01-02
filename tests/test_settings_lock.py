@@ -188,7 +188,7 @@ class TestUnreadableSettingsFile:
 
     def test_no_other_code_overwrites_it(self, config_file, broken):
         with pytest.raises(ValueError):
-            config.set_value("ai_model", "m2")
+            config.set_values({"ai_model": "m2"})
         assert config_file.read_bytes() == broken
 
 

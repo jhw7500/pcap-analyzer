@@ -1,4 +1,5 @@
 """여러 명이 함께 쓰는 서버 — 분석은 정한 수만 동시에 돌고, 저장하다 끊겨도 원래 파일이 남는다."""
+import fnmatch
 import json
 import os
 import re
@@ -173,7 +174,7 @@ class TestInterruptedSave:
         path.write_text('{"ai_model": "old"}', encoding="utf-8")
         monkeypatch.setattr(config, "CONFIG_PATH", path)
         with pytest.raises(OSError):
-            config.set_value("ai_model", "new")
+            config.set_values({"ai_model": "new"})
         assert json.loads(path.read_text(encoding="utf-8")) == {"ai_model": "old"}
         assert os.listdir(tmp_path) == ["config.local.json"]
 
@@ -198,6 +199,23 @@ class TestInterruptedSave:
                 config.write_text_atomic(path, "new")
         assert path.read_text(encoding="utf-8") == saved
         assert os.listdir(tmp_path) == ["r.json"]
+
+    def test_settings_page_says_the_save_failed(self, config_file, broken_disk):
+        before = '{"ai_provider": "openai", "ai_model": "old"}'
+        config_file.write_text(before, encoding="utf-8")
+        server_pc = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 50000))
+        resp = server_pc.post("/settings", data={"ai_provider": "claude", "ai_model": "new"})
+        assert resp.status_code == 500 and "설정 파일에 쓸 수 없어" in resp.text
+        assert config_file.read_text(encoding="utf-8") == before
+
+    def test_settings_are_saved_all_at_once(self, config_file, monkeypatch):
+        """항목마다 저장하면 중간에 끊겼을 때 새 프로바이더와 예전 키가 섞인다."""
+        saved, real = [], os.replace
+        monkeypatch.setattr(os, "replace", lambda src, dst: (saved.append(dst), real(src, dst)))
+        server_pc = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 50000))
+        server_pc.post("/settings", data={"ai_provider": "claude", "ai_api_key": "k"}, follow_redirects=False)
+        assert len(saved) == 1
+        assert json.loads(config_file.read_text(encoding="utf-8"))["ai_api_key"] == "k"
 
     def test_result_survives_a_failed_review_save(self, tmp_path, monkeypatch, broken_disk):
         path = tmp_path / "r1.json"
@@ -239,6 +257,28 @@ def test_saved_file_keeps_its_permissions_and_link(tmp_path):
     assert link.is_symlink() and real.read_text(encoding="utf-8") == "한글"
     assert real.stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "new.json").stat().st_mode & 0o777 == 0o640
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root는 읽기 전용 파일에도 쓴다")
+def test_read_only_file_is_not_replaced(tmp_path):
+    """이름을 바꾸는 방식은 폴더 권한만 보므로, 일부러 잠근 파일도 바뀔 수 있다."""
+    path = tmp_path / "config.local.json"
+    path.write_text("{}", encoding="utf-8")
+    path.chmod(0o444)
+    with pytest.raises(PermissionError):
+        config.write_text_atomic(path, "new")
+    assert path.read_text(encoding="utf-8") == "{}" and os.listdir(tmp_path) == ["config.local.json"]
+
+
+@pytest.mark.parametrize("listing", [".gitignore", "scripts/release-exclude.txt", "scripts/sync-from-linux.sh"])
+def test_leftover_settings_file_never_leaves_the_server(listing, config_file, monkeypatch):
+    """저장하다 서버가 죽으면 비밀번호와 API 키가 든 임시 파일이 남는다."""
+    names = []
+    monkeypatch.setattr(os, "replace", lambda src, dst: names.append(os.path.basename(src)))
+    config.set_values({"ai_api_key": "k"})
+    lines = (Path(config.__file__).parent / listing).read_text(encoding="utf-8").splitlines()
+    patterns = [line.split("#")[0].strip().removeprefix("--exclude=") for line in lines]
+    assert any(fnmatch.fnmatchcase(names[0], p) for p in patterns if "config.local.json" in p)
 
 
 def _page_data(html):
