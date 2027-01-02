@@ -334,6 +334,39 @@ class TestAggregatedEchoes:
 
         assert [(f.ip_src, f.icmp_seq) for f in losses] == [(STA_IP, "2"), (STA_IP, "3")]
 
+    def test_packed_loss_keeps_its_own_flow(self):
+        """한 프레임에 번호가 같은 두 흐름이 묶여도 잃은 쪽의 ping을 고른다."""
+        from analyzer.core.modules import ping_loss
+
+        other = (STA_IP, OTHER_IP, "1", "8", "200", "2")
+        frames = [
+            _req(1, 1000.0, 1), _reply(1, 1000.01, 2),
+            _packed(3, 1001.0, [_echo(2), other]),
+            make_frame(number=4, epoch=1001.01, ip_src=OTHER_IP, ip_dst=STA_IP,
+                       icmp_type="0", icmp_ident="200", icmp_seq="2"),
+        ]
+        losses = ping_loss._find_losses(frames, {})
+
+        assert [(f.ip_dst, f.icmp_ident, f.icmp_seq) for f in losses] == [(DST_IP, IDENT, "2")]
+
+    def test_sta_diagnosis_separates_sessions_with_the_same_number(self):
+        """같은 상대에게 ping 두 개를 돌리면 번호가 겹친다. 한쪽의 응답이 다른 쪽 손실을 가리면 안 된다."""
+        from analyzer.core.modules import diagnosis
+
+        def session(ident, seq, epoch, number, kind="8"):
+            src, dst = (STA_IP, DST_IP) if kind == "8" else (DST_IP, STA_IP)
+            return make_frame(number=number, epoch=epoch, ip_src=src, ip_dst=dst,
+                              icmp_type=kind, icmp_ident=ident, icmp_seq=str(seq))
+
+        frames = [session("100", 1, 1000.0, 1), session("100", 1, 1000.01, 2, "0"),
+                  session("200", 1, 1000.02, 3), session("200", 1, 1000.03, 4, "0"),
+                  session("100", 2, 1001.0, 5), session("100", 2, 1001.01, 6, "0"),
+                  session("200", 2, 1001.02, 7)]
+        outcome = diagnosis._ping_outcome_sets(frames, SAMPLE_ROLES)
+        diags, *_ = diagnosis._diagnose_sta(frames, STA1, *outcome)
+
+        assert any("Ping Loss 1/4" in d.message for d in diags), [d.message for d in diags]
+
     def test_sta_diagnosis_counts_packed_losses(self):
         from analyzer.core.modules import diagnosis
 
@@ -363,6 +396,22 @@ class TestGapLossTime:
         assert [x["seq"] for x in losses] == [str(n) for n in range(3, 12)]
         assert [round(x["epoch"], 3) for x in losses] == [1000.0 + n - 1 for n in range(3, 12)]
         assert {x["anchor_num"] for x in losses} == {2}
+
+    def test_shown_time_follows_the_estimated_time(self):
+        """표의 시각이 직전 프레임에 남으면 차트·지속 시간과 어긋난다."""
+        from analyzer.core.merge import _format_corrected_timestamp
+        from analyzer.web.structured import _ping_loss_streaks
+
+        frames = [_req(2, 1001.0, 1), _req(12, 1011.0, 2)]
+        for f in frames:
+            f.timestamp = _format_corrected_timestamp(f.epoch)
+        ping = build_ping_matches(frames, {})
+        shown = [x["req_time"][6:] for x in ping["losses"]]
+        assert shown == [f"{n:02d}.000000" for n in range(42, 51)]
+
+        [streak] = _ping_loss_streaks(ping["full_list"])
+        assert (streak["start_time"][6:], streak["end_time"][6:]) == ("42.000000", "50.000000")
+        assert streak["duration_sec"] == 8.0
 
     def test_out_of_order_numbers_keep_the_previous_observation(self):
         """번호는 크지만 시각이 앞선 프레임은 구간의 끝이 될 수 없다."""

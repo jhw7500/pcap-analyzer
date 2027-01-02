@@ -125,6 +125,24 @@ def test_late_reply_is_reported_apart_from_loss():
     assert section.summary == "로밍 1건, 문제 1건"
 
 
+@pytest.mark.parametrize("timeout, reply_after, expected", [
+    (5.0, 2.5, "성공 2, 손실 없음"),               # 기본 1초라면 지연으로 셀 응답
+    (0.2, 0.5, "성공 2 (지연 응답 1건), 손실 없음"),  # 기본 1초라면 정상으로 셀 응답
+])
+def test_late_reply_follows_the_configured_timeout(timeout, reply_after, expected):
+    """업로드 때 정한 응답 제한을 ping 섹션과 똑같이 쓴다."""
+    from analyzer.core.indexer import FrameIndex
+
+    frames = sorted(
+        _roam(1, 1000.0) + _ping(10, 999.0, 1, reply_after=0.01)
+        + _ping(20, 1000.1, 2, reply_after=reply_after), key=lambda f: f.epoch)
+    index = FrameIndex(frames, SAMPLE_ROLES, analysis_context={"ping_timeout_sec": timeout})
+    section = roaming_impact.analyze(frames, SAMPLE_ROLES, index)
+
+    [line] = [x for x in section.lines if "Ping:" in x]
+    assert expected in line
+
+
 def test_one_way_capture_is_not_called_loss():
     """응답 방향이 하나도 안 잡힌 흐름은 잃었는지 알 수 없다."""
     frames = _roam(1, 1000.0) + _ping(10, 999.9, 1) + _ping(20, 1000.1, 2)

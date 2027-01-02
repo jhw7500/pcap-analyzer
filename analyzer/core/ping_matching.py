@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Tuple
 
 from .models import Frame
 from .detector import _is_unicast, mac_name
+from .merge import _format_corrected_timestamp
 
 
 PING_MATCH_WINDOW_SEC = 30.0
@@ -587,9 +588,11 @@ def _record_phantom_loss(
         elif diff < 0 and (next_diff is None or -diff < next_diff):
             next_diff = -diff
             following = f
+    estimated = anchor
     epoch = anchor.epoch
     if best_diff and next_diff and following is not None and following.epoch > epoch:
         epoch += (following.epoch - epoch) * best_diff / (best_diff + next_diff)
+        estimated = replace(anchor, timestamp=_format_corrected_timestamp(epoch))
     entry = {
         "seq": str(missing_seq),
         "status": LOSS_GAP_STATUS,
@@ -599,7 +602,7 @@ def _record_phantom_loss(
         # 추정 손실은 실제 손실 프레임이 없으므로, 시간 근거가 된 anchor 프레임
         # 번호를 남겨 증거 소싱(ping_loss_evidence)이 frame_ref로 쓸 수 있게 한다.
         "anchor_num": anchor.number,
-        "req_time": anchor.time_short,
+        "req_time": estimated.time_short,
         "reply_num": None,
         "reply_time": None,
         "src": anchor.ip_src if direction == "request" else anchor.ip_dst,

@@ -37,7 +37,7 @@ _CAPINFOS_POLL_SEC = 0.2
 #: 유선·무선 시차 후보가 이 폭 안에 모여야 같은 시차로 본다. 2시간 캡처에서 두 시계가
 #: 벌어진 폭이 0.07초였다.
 _CLOCK_WINDOW_SEC = 1.0
-#: 공통 ping 중 그 폭 안에 든 비율의 하한. 저장된 결과 26건을 서로 짝지은 실측에서 같은
+#: 공통 요청·응답 중 그 폭 안에 든 비율의 하한. 저장된 결과 26건을 서로 짝지은 실측에서 같은
 #: 시험은 0.63 이상, 다른 시험은 0.34 이하였다(다른 시험도 ident·seq는 겹친다).
 _CLOCK_MIN_SHARE = 0.5
 #: 같은 ping이 한쪽에서 이보다 여러 번 나오면 어느 것끼리 짝인지 알 수 없어 제외한다.
@@ -430,9 +430,9 @@ def estimate_clock_offset(
         offset, spread = _median_iqr([diff for diff, _key in cluster])
         return OffsetResult(offset, "icmp", agreed, spread)
     reason = (
-        f"시각 차가 한 값으로 모이지 않음, 공통 ping {len(common):,}건 중 {agreed:,}건"
+        f"시각 차가 한 값으로 모이지 않음, 공통 ping 요청·응답 {len(common):,}건 중 {agreed:,}건"
         if len(common) >= MERGE_MIN_TSF_PAIRS
-        else f"두 캡처에 함께 찍힌 ping {len(common):,}건"
+        else f"두 캡처에 함께 찍힌 ping 요청·응답 {len(common):,}건"
     )
     return OffsetResult(0.0, "none", agreed, 0.0, warnings=[
         f"유선·무선 시계 차이를 확인하지 못해 그대로 비교함 ({reason}) — "
@@ -553,7 +553,7 @@ def build_ground_truth(
         if abs(clock.offset_sec) >= _CLOCK_NOTICE_SEC:
             warnings.append(
                 f"유선 시계를 {clock.offset_sec:+,.2f}초 옮겨 무선에 맞춤 "
-                f"(같은 ping {clock.pairs:,}건 기준)"
+                f"(같은 ping 요청·응답 {clock.pairs:,}건 기준)"
             )
         frames = [(epoch + clock.offset_sec, *rest) for epoch, *rest in frames]
 

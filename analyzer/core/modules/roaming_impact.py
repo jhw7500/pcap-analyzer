@@ -5,6 +5,7 @@ from typing import Any, Dict, List
 from ..models import Frame, AnalysisSection
 from ..detector import mac_name
 from ..ping_matching import (
+    DEFAULT_REPLY_TIMEOUT_SEC,
     LATE_STATUS,
     LOSS_STATUSES,
     OBSERVED_STATUS,
@@ -55,14 +56,16 @@ def _calc_stats(flist):
     }
 
 
-def _pings_by_station(frames: List[Frame], roles: Dict) -> Dict[str, List[Dict[str, Any]]]:
+def _pings_by_station(
+    frames: List[Frame], roles: Dict, reply_timeout_sec: float,
+) -> Dict[str, List[Dict[str, Any]]]:
     """STA별 ping 판정 목록(시간순). 짝짓기 규칙은 ping 섹션과 같은 것을 쓴다.
 
     예전에는 여기서 (src, dst)만으로 따로 짝지어, 잃은 요청 다음에 온 요청이 앞의
     손실을 덮어써 연속 손실이 "손실 없음"으로 나왔다.
     """
     stations = flow_stations(frames, roles)
-    ping = build_ping_matches(frames, roles)
+    ping = build_ping_matches(frames, roles, reply_timeout_sec=reply_timeout_sec)
     by_station: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for entry in sorted(ping["full_list"] + ping["observations"], key=lambda e: e["epoch"]):
         for sta in stations.get(entry_flow(entry), ()):
@@ -94,7 +97,12 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines.append(f"총 {len(events)}건의 로밍 이벤트 (전후 {WINDOW_SEC}초 분석)")
     lines.append("")
 
-    pings = _pings_by_station(frames, roles)
+    reply_timeout_sec = DEFAULT_REPLY_TIMEOUT_SEC
+    if index is not None:
+        reply_timeout_sec = index.analysis_context.get(
+            "ping_timeout_sec", DEFAULT_REPLY_TIMEOUT_SEC
+        )
+    pings = _pings_by_station(frames, roles, reply_timeout_sec)
     ping_epochs = {sta: [e["epoch"] for e in entries] for sta, entries in pings.items()}
 
     problem_count = 0

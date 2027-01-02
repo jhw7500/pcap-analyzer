@@ -1177,5 +1177,7 @@ def test_large_correction_is_announced_and_small_one_is_not(tmp_path):
     session = _session()
     moved = _gt(tmp_path, session, 184.0, _air_frames(session))
     assert any("184" in w and "시계" in w for w in moved["warnings"]), moved["warnings"]
+    # ping 20건의 요청과 응답을 따로 센 수다 — ping 수로 읽히면 안 된다.
+    assert any("요청·응답 40건" in w for w in moved["warnings"]), moved["warnings"]
     synced = _gt(tmp_path, session, 0.0, _air_frames(session))
     assert not any("시계" in w for w in synced["warnings"]), synced["warnings"]

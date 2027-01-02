@@ -14,11 +14,16 @@ from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM
 
 def _find_losses(frames: List[Frame], roles: Dict[str, Dict[str, Any]]) -> List[Frame]:
     ping = build_ping_matches(frames, roles)
-    # 한 프레임에 ping이 여럿 묶일 수 있어 프레임 번호만으로는 한 건을 고를 수 없다.
-    requests = {(f.number, f.icmp_seq): f for f in split_echoes(frames) if f.is_icmp_request}
+    # 한 프레임에 ping이 여럿, 번호가 같은 다른 흐름까지 묶일 수 있어 흐름도 키에 넣는다.
+    requests = {
+        (f.number, f.ip_src, f.ip_dst, f.icmp_ident, f.icmp_seq): f
+        for f in split_echoes(frames) if f.is_icmp_request
+    }
     losses: List[Frame] = []
     for item in ping.get("losses", []):
-        req = requests.get((item.get("req_num"), item.get("seq")))
+        req = requests.get(tuple(
+            item.get(k) for k in ("req_num", "src", "dst", "ident", "seq")
+        ))
         if req is not None:
             losses.append(req)
     return losses

@@ -168,14 +168,14 @@ def _sta_frames_for(sta: str, frames: List[Frame], index=None) -> List[Frame]:
 
 
 def _ping_outcome_sets(frames: List[Frame], roles: Dict[str, Dict[str, Any]]):
-    """(matched_set, loss_set) — (src, dst, seq) 키 집합으로 ping 성공/손실 판정."""
+    """(matched_set, loss_set) — (src, dst, ident, seq) 키 집합으로 ping 성공/손실 판정."""
     ping = build_ping_matches(frames, roles)
     matched_set = set()
     loss_set = set()
     for item in ping.get("pairs", []):
-        matched_set.add((item.get("src"), item.get("dst"), item.get("seq")))
+        matched_set.add(tuple(item.get(k) for k in ("src", "dst", "ident", "seq")))
     for item in ping.get("losses", []):
-        loss_set.add((item.get("src"), item.get("dst"), item.get("seq")))
+        loss_set.add(tuple(item.get(k) for k in ("src", "dst", "ident", "seq")))
     return matched_set, loss_set
 
 
@@ -204,7 +204,7 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
         if not f.is_icmp_request or f.retry:
             continue
         seq = f.icmp_seq if f.icmp_seq else str(f.number)
-        key = (f.ip_src, f.ip_dst, seq)
+        key = (f.ip_src, f.ip_dst, f.icmp_ident, seq)
         if key in matched_set:
             ping_matched_frames.append(f)
         elif key in loss_set:
