@@ -5,6 +5,8 @@ from ..models import Frame, AnalysisSection
 
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines = []
+    # ACK·Beacon이 사이에 저장돼 있어도 같은 연속으로 센다.
+    frames = [f for f in frames if f.is_unicast_data]
     lines.append("연속 3+개 retry burst 후 첫 non-retry 제어 프레임까지 시간:")
     lines.append("")
 

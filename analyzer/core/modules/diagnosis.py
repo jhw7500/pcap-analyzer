@@ -3,10 +3,10 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 from collections import Counter, defaultdict
-from ..models import Frame, AnalysisSection
+from ..models import Frame, AnalysisSection, count_retries, retry_rate
 from ..detector import mac_name
 from ..ping_matching import build_ping_matches, split_echoes
-from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM, retry_severity
+from ..thresholds import RSSI_DANGER_DBM, is_retry_burst, retry_severity
 
 VALID_LEVELS = ("INFO", "WARNING")
 
@@ -186,8 +186,9 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
     'further investigation needed' 류 punt 제안은 생성하지 않는다.
     """
     total = len(sta_frames)
-    retry_frames = [f for f in sta_frames if f.retry]
-    retry_pct = len(retry_frames) * 100.0 / total if total else 0
+    retry_frames = [f for f in sta_frames if f.retry and f.is_unicast_data]
+    _, retry_base = count_retries(sta_frames)
+    retry_pct = retry_rate(len(retry_frames), retry_base)
 
     rssi_frames = [f for f in sta_frames if f.rssi_first is not None]
     rssis = [f.rssi_first for f in rssi_frames]
@@ -291,8 +292,8 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
     # 해당하는 구체적 제안을 모두 출력하고, 구체적 제안이 하나도 없을 때만
     # 일반 점검 제안으로 대체한다.
     specific_suggestion = False
-    # 단독 retry WARNING(>위험 경계)과의 중복 출력을 피해 복합 제안은 2배 경계에서만
-    if ping_lost > 0 and retry_pct > RETRY_DANGER_PCT * 2:
+    # 단독 retry WARNING(>위험 경계)과의 중복 출력을 피해 복합 제안은 폭주 경계에서만
+    if ping_lost > 0 and is_retry_burst(len(retry_frames), retry_base):
         evid = ping_lost_frames + retry_frames
         suggestions.append(Conclusion(
             level="WARNING",

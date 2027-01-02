@@ -12,7 +12,7 @@ from typing import Any
 from analyzer.core.ping_matching import ping_losses, ping_pairs
 from analyzer.core.station_match import MATCH_METHOD_LABELS
 from analyzer.web.structured import LOSS_BASIS_WIRED
-from analyzer.core.thresholds import ROAM_GAP_DANGER_MS, STA_ROAM_SLOW_MS
+from analyzer.core.thresholds import RETRY_BASIS_LABEL, ROAM_GAP_DANGER_MS, STA_ROAM_SLOW_MS
 from analyzer.core.modules.roaming import STA_SLOW_POLICY
 
 #: STA 로그 섹션 상한. 업로드는 호기 로그를 최대 60개 파일까지 받고
@@ -101,14 +101,14 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
         hotspots = []
         for phy_name, mcs_map in mrbp.items():
             for mcs_key, r in (mcs_map or {}).items():
-                if r.get("total", 0) >= 30:
+                if r.get("retry_base", r.get("total", 0)) >= 30:
                     hotspots.append((phy_name, mcs_key, r))
         hotspots.sort(key=lambda x: -x[2].get("retry_pct", 0))
         if hotspots:
             hs_str = ", ".join(
                 f"{phy_name} "
                 f"{('MCS' + mcs_key) if phy_name != 'Legacy' else (mcs_key + 'Mbps')} "
-                f"{r.get('retry_pct', 0)}% ({r.get('retry', 0)}/{r.get('total', 0)})"
+                f"{r.get('retry_pct', 0)}% ({r.get('retry', 0)}/{r.get('retry_base', r.get('total', 0))})"
                 for phy_name, mcs_key, r in hotspots[:3]
             )
             lines.append(f"- Retry 핫스팟(표본≥30): {hs_str}")
@@ -122,7 +122,7 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
         buckets = s.get("per_bucket", []) or []
         if buckets:
             peaks = sorted(
-                [b for b in buckets if b.get("total", 0) > 50],
+                [b for b in buckets if b.get("retry_base", b.get("total", 0)) > 50],
                 key=lambda b: -b.get("retry_pct", 0),
             )[:3]
             if peaks:
@@ -628,7 +628,12 @@ def build_review_prompt(structured: dict) -> str:
     out.append("## 분석 개요")
     out.append(f"- 총 프레임: {_fmt_int(ov.get('total_frames', 0))}")
     out.append(f"- 캡처 시간: {ov.get('duration_sec', 0)}초")
-    out.append(f"- 전체 Retry율: {ov.get('retry_pct', 0)}%")
+    # 분모가 다르면 같은 수치도 뜻이 다르다 — 판정 기준(SYSTEM)과 함께 바뀐다.
+    if ov.get("retry_policy"):
+        retry_basis = f"{RETRY_BASIS_LABEL} {_fmt_int(ov.get('retry_base', 0))}개"
+    else:
+        retry_basis = "ACK·Beacon을 포함한 전체 프레임"
+    out.append(f"- 전체 Retry율: {ov.get('retry_pct', 0)}% (분모: {retry_basis})")
     out.append(f"- 디바이스: {len(device_stats)}대")
     # 채널/밴드 — overview.channels(신규 키). 구버전 result엔 없어 생략.
     channels = ov.get("channels") or {}

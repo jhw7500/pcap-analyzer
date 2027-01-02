@@ -91,11 +91,11 @@ def representative_capture():
         frames.append(mk(epoch=3005.0, ta=STA_B, ra=AP, subtype="11", protocol="802.11"))
     frames += _ping_flow(STA_B, "201", 3010.0)
 
-    # --- STA_C: ping loss + 주의 retry(~9.5%, INFO 구간 5~15%) + 로밍 없음 ---
+    # --- STA_C: ping loss + 주의 retry(~30%, INFO 구간 20~40%) + 로밍 없음 ---
     for i in range(100):
         frames.append(mk(
             epoch=4000.0 + i, ta=STA_C, ra=AP, subtype="40",
-            retry=(i < 10),  # 10/105 ≈ 9.5% (>RETRY_WARN_PCT 5, <=RETRY_DANGER_PCT 15)
+            retry=(i < 32),  # 32/105 ≈ 30% (>RETRY_WARN_PCT 20, <=RETRY_DANGER_PCT 40)
         ))
     frames += _ping_flow(STA_C, "202", 4200.0)
 

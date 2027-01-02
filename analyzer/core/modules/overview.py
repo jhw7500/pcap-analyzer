@@ -1,7 +1,7 @@
 """1. 개요 분석 — 시간범위, 프레임수, 프로토콜/서브타입 분포"""
 from collections import Counter
 from typing import List, Dict
-from ..models import Frame, AnalysisSection, SUBTYPE_NAMES
+from ..models import Frame, AnalysisSection, SUBTYPE_NAMES, count_retries, retry_rate
 
 
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
@@ -35,14 +35,15 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         pct = cnt * 100.0 / n
         lines.append(f"  {name:>12}({st:>2}): {cnt:>6} ({pct:>5.1f}%)")
 
-    retry_count = sum(1 for f in frames if f.retry)
+    retry_count, retry_base = count_retries(frames)
+    retry_pct = retry_rate(retry_count, retry_base)
     lines.append("")
-    lines.append(f"Retry 프레임: {retry_count:,} / {n:,} ({retry_count*100.0/n:.1f}%)")
+    lines.append(f"Retry 프레임: {retry_count:,} / 데이터 {retry_base:,} ({retry_pct:.1f}%)")
 
     lines.append("")
     lines.append("감지된 디바이스:")
     for mac, info in sorted(roles.items(), key=lambda x: x[1]["name"]):
         lines.append(f"  {info['name']:>15}: {mac}  (프레임 {info['count']:,}개)")
 
-    summary = f"{n:,}프레임, {duration:.0f}초, retry {retry_count*100.0/n:.1f}%"
+    summary = f"{n:,}프레임, {duration:.0f}초, retry {retry_pct:.1f}%"
     return AnalysisSection(title="1. 개요", lines=lines, summary=summary)

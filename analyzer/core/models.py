@@ -1,6 +1,6 @@
 """pcap 분석을 위한 데이터 모델"""
 from dataclasses import dataclass
-from typing import Optional, List
+from typing import Iterable, List, Optional, Tuple
 
 SUBTYPE_NAMES = {
     "0": "AssocReq", "1": "AssocResp", "2": "ReassocReq", "3": "ReassocResp",
@@ -17,6 +17,10 @@ DATA_SUBTYPES = {"32", "40", "44"}
 MGMT_SUBTYPES = {"0", "1", "2", "3", "4", "5", "8", "10", "11", "12", "13", "14"}
 CTRL_SUBTYPES = {"18", "21", "24", "25", "27", "28", "29", "30", "37"}
 ROAMING_SUBTYPES = {"0", "1", "2", "3", "11", "12"}
+# 802.11 Data 타입 전체(Null 포함). DATA_SUBTYPES는 화면 분류용이라 일부만 담는다.
+_DATA_TYPE = frozenset(str(n) for n in range(32, 48))
+# MAC 첫 옥텟의 마지막 비트가 0이면 한 장치의 주소 — 둘째 16진 자리로 가린다.
+_UNICAST_DIGITS = frozenset("02468aceACE")
 
 
 @dataclass
@@ -69,6 +73,16 @@ class Frame:
     @property
     def is_data(self) -> bool:
         return self.subtype in DATA_SUBTYPES
+
+    @property
+    def is_unicast_data(self) -> bool:
+        """한 장치 앞으로 보낸 데이터 프레임인가 — 모든 재시도율의 분모다.
+
+        전체 프레임으로 나누면 같은 시험도 캡처에 ACK·Beacon이 저장됐는지에 따라
+        비율이 3~4배 달라진다. 관리 프레임은 재전송되더라도 세지 않는다: 단말이
+        이미 떠난 채널의 ProbeResp가 대부분이라 링크 품질을 말해주지 않는다.
+        """
+        return self.subtype in _DATA_TYPE and self.ra[1:2] in _UNICAST_DIGITS
 
     @property
     def is_mgmt(self) -> bool:
@@ -178,6 +192,22 @@ class Frame:
             if ":" in part and "." in part and part.count(":") == 2:
                 return part[:15]
         return self.timestamp
+
+
+def count_retries(frames: Iterable[Frame]) -> Tuple[int, int]:
+    """재시도율의 (분자, 분모): 재전송된 데이터 프레임 수와 데이터 프레임 수."""
+    retried = base = 0
+    for f in frames:
+        if f.is_unicast_data:
+            base += 1
+            if f.retry:
+                retried += 1
+    return retried, base
+
+
+def retry_rate(retried: int, base: int) -> float:
+    """재시도율(%). 데이터 프레임이 없으면 0."""
+    return retried * 100.0 / base if base else 0.0
 
 
 @dataclass

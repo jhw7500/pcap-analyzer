@@ -7,13 +7,27 @@ analyzer/web/structured.py, analyzer/core/modules/diagnosis.py 등)가
 이 모듈의 상수만 참조한다.
 
 심각도는 3단계: 'good'(양호) / 'warn'(주의) / 'danger'(위험).
-경계값 자체는 항상 낮은 단계에 포함된다 (예: retry 5% → good, 15% → warn).
+경계값 자체는 항상 낮은 단계에 포함된다 (예: retry 20% → good, 40% → warn).
 """
 
-# Retry율(%) — 차량 환경은 로밍·간섭으로 재전송이 잦지만, 5% 초과부터 체감
-# 지연이 시작되고 15% 초과면 실효 스루풋 급락(자동차 운용 기준).
-RETRY_WARN_PCT = 5
-RETRY_DANGER_PCT = 15
+# Retry율(%) — 분모는 한 장치 앞으로 보낸 데이터 프레임(Frame.is_unicast_data).
+# 예전 기준 5%/15%는 ACK·Beacon까지 센 분모에 맞춘 값이라 함께 다시 정했다.
+# 20%는 데이터망에서 흔히 쓰는 허용선이고, 40%는 운용 판단이다 — 실측 캡처 6건이
+# 정상 15.6~17.2%, 재전송이 심한 쪽 44.9~54.4%로 갈려 그 사이에 둔다. 유선에서 잰
+# ping 왕복 시간은 0~25%에서 그대로였고, 이 비율과 손실의 관계는 확인되지 않았다.
+RETRY_BASIS = "unicast_data"
+RETRY_BASIS_LABEL = "한 장치 앞으로 보낸 데이터 프레임"
+RETRY_WARN_PCT = 20
+RETRY_DANGER_PCT = 40
+# 결과(overview.retry_policy)에 함께 저장하는 분모와 경계.
+RETRY_POLICY = {
+    "basis": RETRY_BASIS, "warn_pct": RETRY_WARN_PCT, "danger_pct": RETRY_DANGER_PCT,
+}
+
+# 짧은 구간(손실 순간 ±1초, 로밍 뒤 3초 등)에서 재전송 폭주를 원인으로 지목하는 경계.
+# 구간이 짧으면 프레임이 몇 개뿐이라 한두 번의 재전송도 비율이 크다 — 최소 건수를 함께 본다.
+RETRY_BURST_PCT = 60
+RETRY_BURST_MIN_FRAMES = 3
 
 # pcap 로밍 구간(ms) — gap 경고는 Auth→(Re)Assoc, 느림 판정은 관측 가능한
 # 전체(Auth→4-way 완료)에 적용한다. 100ms는 기존 자동차 운용 기준이며 STA 로그가
@@ -66,9 +80,35 @@ def _severity_low_bad(value, warn, danger) -> str:
     return "good"
 
 
+def retry_limits(structured) -> tuple:
+    """저장된 결과를 만들 때의 재시도율 (주의, 위험) 경계.
+
+    overview.retry_policy가 없는 결과는 전체 프레임을 분모로 쓰고 5%/15%로 판정했다.
+    저장된 비율에 새 경계를 대면 판정이 뒤집히므로 그때의 경계를 돌려준다.
+    """
+    policy = ((structured or {}).get("overview") or {}).get("retry_policy")
+    if not isinstance(policy, dict):
+        return 5, 15
+    return policy["warn_pct"], policy["danger_pct"]
+
+
 def retry_severity(pct) -> str:
     """Retry율(%) → 'good'|'warn'|'danger'."""
     return _severity_high_bad(pct, RETRY_WARN_PCT, RETRY_DANGER_PCT)
+
+
+def retry_rate_score(pct) -> float:
+    """Retry율(%) → 0~100점. 주의 경계는 75점, 위험 경계는 25점이다.
+
+    예전 식(100 - 5×비율)이 예전 경계 5%·15%에서 주던 점수를 새 경계에서도 준다.
+    """
+    slope = 50 / (RETRY_DANGER_PCT - RETRY_WARN_PCT)
+    return max(0, min(100, 75 - (pct - RETRY_WARN_PCT) * slope))
+
+
+def is_retry_burst(retried, base, pct=RETRY_BURST_PCT) -> bool:
+    """짧은 구간의 재전송이 pct%를 넘고, 낱개 재전송이 아닌가."""
+    return retried >= RETRY_BURST_MIN_FRAMES and retried * 100 > pct * base
 
 
 def roam_gap_severity(gap_ms) -> str:

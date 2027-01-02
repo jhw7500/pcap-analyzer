@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from .core.ping_matching import PAIRED_STATUSES, build_ping_stats
+from .core.thresholds import retry_limits
 
 WINDOW_BEFORE_SEC = 10.0
 WINDOW_AFTER_SEC = 10.0
@@ -94,9 +95,10 @@ def _window_retry_pct(
         for item in timeline
         if start_ts <= float(item.get("epoch") or 0.0) <= end_ts
     ]
-    total = sum(int(item.get("total") or 0) for item in bucketed)
+    # retry_base가 없는 결과는 전체 프레임을 분모로 쓰던 때의 것이다.
+    base = sum(int(item.get("retry_base", item.get("total")) or 0) for item in bucketed)
     retry = sum(int(item.get("retry") or 0) for item in bucketed)
-    return round(retry * 100.0 / total, 1) if total else 0.0
+    return round(retry * 100.0 / base, 1) if base else 0.0
 
 
 def _window_roaming_events(
@@ -220,7 +222,8 @@ def build_casefile(result: Dict[str, Any], incident_id: str = "") -> Dict[str, A
     ]
 
     heuristic = []
-    if loss_pct > 0 and window_retry_pct > 15:
+    _, retry_danger_pct = retry_limits(structured)
+    if loss_pct > 0 and window_retry_pct > retry_danger_pct:
         heuristic.append(
             {
                 "layer": "heuristic",

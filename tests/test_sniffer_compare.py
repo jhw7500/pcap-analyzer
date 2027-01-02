@@ -28,13 +28,13 @@ def test_two_sources_series_and_coverage():
     # w1: 1000초(2건, retry 1, 평균 (-60 + -40)/2 = -50.0) / 1001초(갭 → 0건)
     #     / 1002초(1건, rssi 없음 → None)
     assert sc["series"]["w1"] == [
-        {"epoch": 1000, "frames": 2, "retry": 1, "rssi_avg": -50.0},
-        {"epoch": 1001, "frames": 0, "retry": 0, "rssi_avg": None},
-        {"epoch": 1002, "frames": 1, "retry": 0, "rssi_avg": None},
+        {"epoch": 1000, "frames": 2, "retry": 1, "retry_base": 2, "rssi_avg": -50.0},
+        {"epoch": 1001, "frames": 0, "retry": 0, "retry_base": 0, "rssi_avg": None},
+        {"epoch": 1002, "frames": 1, "retry": 0, "retry_base": 1, "rssi_avg": None},
     ]
     # w2: rssi_first는 첫 안테나 값(-70)만 취한다
     assert sc["series"]["w2"] == [
-        {"epoch": 1001, "frames": 1, "retry": 0, "rssi_avg": -70.0},
+        {"epoch": 1001, "frames": 1, "retry": 0, "retry_base": 1, "rssi_avg": -70.0},
     ]
     assert sc["coverage"] == {"both": 1, "only": {"w1": 2, "w2": 1},
                               "groups_total": 4}
@@ -46,11 +46,11 @@ def test_single_source_returns_none():
 
 
 def test_consumed_fields_are_not_borrowable():
-    """per_source 소비 필드(epoch/retry/rssi)가 대표 필드 차용
+    """per_source 소비 필드(epoch/retry/rssi/subtype/ra)가 대표 필드 차용
     (_merge_decoded_fields) 대상에 편입되면 이 시계열은 소스별 순수 관측이
     아니게 된다 — 계약 위반을 여기서 즉시 잡는다 (MergeResult 주석의
     '차용 오염' 지뢰, PR #23 리뷰 4라운드 재리뷰)."""
-    assert not {"epoch", "retry", "rssi"} & set(_MERGEABLE_DECODED_FIELDS)
+    assert not {"epoch", "retry", "rssi", "subtype", "ra"} & set(_MERGEABLE_DECODED_FIELDS)
 
 
 def test_invalid_epochs_are_skipped():

@@ -3,6 +3,7 @@ import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..core.ping_matching import entry_flow, ping_losses, ping_pairs
+from ..core.thresholds import RETRY_DANGER_PCT, is_retry_burst
 
 
 def _moving_avg_std(values: List[float], window: int = 10):
@@ -49,13 +50,13 @@ def _find_cause(
     # per_second에서 retry 비율 확인
     sec_start = int(start_epoch)
     sec_end = int(end_epoch) + 1
-    total_frames = 0
+    retry_base = 0
     total_retry = 0
     for entry in per_second_timeline:
         if sec_start <= entry["epoch"] <= sec_end:
-            total_frames += entry.get("total", 0)
+            retry_base += entry.get("retry_base", 0)
             total_retry += entry.get("retry", 0)
-    if total_frames > 0 and total_retry / total_frames > 0.3:
+    if is_retry_burst(total_retry, retry_base, RETRY_DANGER_PCT):
         return "high_retry"
 
     return "unknown"

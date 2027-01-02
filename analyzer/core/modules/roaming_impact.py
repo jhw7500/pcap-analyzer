@@ -2,7 +2,7 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from typing import Any, Dict, List
-from ..models import Frame, AnalysisSection
+from ..models import Frame, AnalysisSection, count_retries, retry_rate
 from ..detector import mac_name
 from ..ping_matching import (
     DEFAULT_REPLY_TIMEOUT_SEC,
@@ -14,6 +14,7 @@ from ..ping_matching import (
     entry_flow,
     flow_stations,
 )
+from ..thresholds import is_retry_burst
 from .roaming import pair_roaming_sequences
 
 WINDOW_SEC = 3
@@ -45,13 +46,14 @@ def _find_roaming_events(frames: List[Frame], roles: Dict) -> List[Dict]:
 
 def _calc_stats(flist):
     if not flist:
-        return {"total": 0, "retry": 0, "retry_pct": 0.0, "rssi_avg": None}
-    retries = sum(1 for f in flist if f.retry)
+        return {"total": 0, "retry": 0, "retry_base": 0, "retry_pct": 0.0, "rssi_avg": None}
+    retries, retry_base = count_retries(flist)
     rssis = [f.rssi_first for f in flist if f.rssi_first is not None]
     return {
         "total": len(flist),
         "retry": retries,
-        "retry_pct": retries * 100.0 / len(flist),
+        "retry_base": retry_base,
+        "retry_pct": retry_rate(retries, retry_base),
         "rssi_avg": sum(rssis) / len(rssis) if rssis else None,
     }
 
@@ -131,7 +133,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
             bisect_left(epochs, ev["epoch"] - WINDOW_SEC):
             bisect_right(epochs, ev["epoch"] + WINDOW_SEC)])
 
-        has_problem = (a["retry_pct"] > 50 or ping_problem)
+        has_problem = is_retry_burst(a["retry"], a["retry_base"]) or ping_problem
         if has_problem:
             problem_count += 1
 
@@ -153,14 +155,14 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         if b["total"] > 0:
             rssi_b = f", RSSI {b['rssi_avg']:.0f}dBm" if b["rssi_avg"] else ""
             lines.append(f"  ├─ 전 {WINDOW_SEC}초: retry {b['retry_pct']:.0f}% "
-                         f"({b['retry']}/{b['total']}){rssi_b}")
+                         f"({b['retry']}/{b['retry_base']}){rssi_b}")
         else:
             lines.append(f"  ├─ 전 {WINDOW_SEC}초: 프레임 없음")
 
         if a["total"] > 0:
             rssi_a = f", RSSI {a['rssi_avg']:.0f}dBm" if a["rssi_avg"] else ""
             lines.append(f"  ├─ 후 {WINDOW_SEC}초: retry {a['retry_pct']:.0f}% "
-                         f"({a['retry']}/{a['total']}){rssi_a}")
+                         f"({a['retry']}/{a['retry_base']}){rssi_a}")
         else:
             lines.append(f"  ├─ 후 {WINDOW_SEC}초: 프레임 없음")
 

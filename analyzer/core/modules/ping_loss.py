@@ -1,7 +1,7 @@
 """10. Ping Loss 구간 탐지 — 응답 없는 Request + 원인 역추적"""
 
 from typing import Any, Dict, List
-from ..models import Frame, AnalysisSection
+from ..models import Frame, AnalysisSection, count_retries, retry_rate
 from ..indexer import roaming_concerns
 from ..ping_matching import (
     build_ping_matches,
@@ -9,7 +9,7 @@ from ..ping_matching import (
     flow_stations,
     split_echoes,
 )
-from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM
+from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM, is_retry_burst
 
 
 def _find_losses(frames: List[Frame], roles: Dict[str, Dict[str, Any]]) -> List[Frame]:
@@ -60,9 +60,8 @@ def _diagnose_loss(
 
     if stations is not None:
         nearby = [f for f in nearby if f.ta in stations or f.ra in stations]
-    retry_count = sum(1 for f in nearby if f.retry)
-    total = len(nearby)
-    retry_pct = retry_count * 100.0 / total if total else 0
+    retry_count, retry_base = count_retries(nearby)
+    retry_pct = retry_rate(retry_count, retry_base)
 
     rssis = [f.rssi_first for f in nearby if f.rssi_first is not None]
     rssi_avg = sum(rssis) / len(rssis) if rssis else None
@@ -70,13 +69,12 @@ def _diagnose_loss(
     cause = "불명"
     if roaming_nearby and abs(roaming_nearby.epoch - t) < 2:
         cause = f"로밍 중 (#{roaming_nearby.number} {roaming_nearby.subtype_name})"
-    # 손실 시점 ±1s 국소 burst 판정 — 지속 retry율보다 높은 경계가 적절해
-    # 위험 경계(RETRY_DANGER_PCT)의 4배/2배를 사용 (단일 소스와 동기).
-    elif retry_pct > RETRY_DANGER_PCT * 4:
+    # 손실 시점 ±1s의 재전송 폭주 — 지속 retry율보다 높은 경계를 쓴다.
+    elif is_retry_burst(retry_count, retry_base):
         cause = f"Retry 폭증 ({retry_pct:.0f}%)"
     elif rssi_avg is not None and rssi_avg < RSSI_DANGER_DBM:
         cause = f"RSSI 약화 ({rssi_avg:.0f}dBm)"
-    elif retry_pct > RETRY_DANGER_PCT * 2:
+    elif is_retry_burst(retry_count, retry_base, RETRY_DANGER_PCT):
         cause = f"Retry 증가 ({retry_pct:.0f}%)"
 
     return {
@@ -84,7 +82,7 @@ def _diagnose_loss(
         "rssi_avg": rssi_avg,
         "roaming_nearby": roaming_nearby,
         "cause": cause,
-        "nearby_total": total,
+        "nearby_total": len(nearby),
     }
 
 

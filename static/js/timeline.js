@@ -6,6 +6,7 @@
     const ping = DATA.ping || {};
     const perSec = DATA.per_second || {};
     const roaming = DATA.roaming || {};
+    const retryRate = RetryRate.create(DATA);
 
     const timelineEl = document.getElementById('chart-timeline');
     if (!timelineEl) return;
@@ -164,16 +165,16 @@
             retryDevs.push({ name, map });
         });
         // 장시간(>3h) 캡처 대비 상한 — 균등 솎기 대신 피크(고-retry 초) 보존 다운샘플.
-        const tl = downsamplePeak(timeline, TIMELINE_MAX, p => (p.total ? p.retry / p.total : 0));
-        // 각 초마다 [장치별 "retry%（retry/total)"] 배열을 customdata로.
+        const tl = downsamplePeak(timeline, TIMELINE_MAX, retryRate.pct);
+        // 각 초마다 [장치별 "retry%（retry/분모)"] 배열을 customdata로.
         const customdata = tl.map(p => retryDevs.map(d => {
             const e = d.map[p.epoch];
-            return (e && e.total) ? `${e.retry_pct}% (${e.retry}/${e.total})` : '0% (0/0)';
+            return (e && e.total) ? `${e.retry_pct}% (${e.retry}/${retryRate.base(e)})` : '0% (0/0)';
         }));
         const devLines = retryDevs.map((d, i) => `${escapeHtml(d.name)}: %{customdata[${i}]}`).join('<br>');
         traces.push({
             x: tl.map(p => epochToDate(p.epoch)),
-            y: tl.map(p => p.total ? p.retry / p.total * 100 : 0),
+            y: tl.map(retryRate.pct),
             type: 'scatter', mode: 'lines',
             name: '전체 Retry%',
             line: { color: '#ef4444', width: 1.5 },

@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 
 from ..core.models import SUBTYPE_NAMES
 from ..core.modules.roaming import STA_SLOW_POLICY
-from ..core.thresholds import ROAM_PCAP_TOTAL_SLOW_MS, STA_ROAM_SLOW_MS
+from ..core.thresholds import RETRY_BASIS_LABEL, ROAM_PCAP_TOTAL_SLOW_MS, STA_ROAM_SLOW_MS
 # 바인딩 방법 라벨은 station_match가 단일 정의 — 리포트·AI 프롬프트가 같은 어휘를 쓴다.
 from ..core.station_match import MATCH_METHOD_LABELS
 # 손실 판정 근거 라벨과 커버리지 표본 술어는 structured가 단일 정의 —
@@ -428,8 +428,8 @@ def _sta_diags_section(
     return lines
 
 
-def _health_section(diagnosis: Dict[str, Any]) -> List[str]:
-    """네트워크 건강도 + 컴포넌트 점수."""
+def _health_section(diagnosis: Dict[str, Any], retry_basis: str = "") -> List[str]:
+    """네트워크 건강도 + 컴포넌트 점수. retry_basis는 재시도율 뒤에 붙일 분모 설명."""
     raw_health = diagnosis.get("health")
     raw_scores = diagnosis.get("component_scores")
     health = raw_health if isinstance(raw_health, dict) else {}
@@ -456,7 +456,7 @@ def _health_section(diagnosis: Dict[str, Any]) -> List[str]:
     if summary:
         s_parts = []
         if summary.get("retry_pct") is not None:
-            s_parts.append(f"전체 Retry {summary['retry_pct']}%")
+            s_parts.append(f"전체 Retry {summary['retry_pct']}%{retry_basis}")
         # 판정에 쓴 값을 먼저 쓰고, 유선 확정이면 무선 관측값을 괄호로 병기한다 —
         # 두 값이 다른 건 캡처 커버리지 정보라 감추지 않는다(실측 유선 0.38% vs
         # 무선 8.24%). 구버전 result에는 loss_pct_used가 없어 기존 키로 폴백한다.
@@ -920,6 +920,17 @@ def _multi_wireless_section(structured: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _has_retry_policy(structured: Dict[str, Any]) -> bool:
+    """재시도율이 데이터 프레임만 분모로 쓴 결과인가. 예전 결과에는 키가 없다."""
+    overview = structured.get("overview")
+    return isinstance(overview, dict) and bool(overview.get("retry_policy"))
+
+
+def _retry_base(entry: Dict[str, Any]) -> int:
+    """재시도율의 분모. 예전 결과는 전체 프레임을 분모로 썼다."""
+    return entry.get("retry_base", entry.get("total", 0))
+
+
 def _device_phy_section(structured: Dict[str, Any]) -> List[str]:
     """네트워크 전체 PHY 분포 + PHY/MCS별 retry 핫스팟 표(표본>=30).
 
@@ -945,14 +956,15 @@ def _device_phy_section(structured: Dict[str, Any]) -> List[str]:
             if not isinstance(mcs_map, dict):
                 continue
             for mcs_key, r in mcs_map.items():
-                if isinstance(r, dict) and (r.get("total", 0) or 0) >= MIN_SAMPLE:
+                if isinstance(r, dict) and (_retry_base(r) or 0) >= MIN_SAMPLE:
                     rows.append((phy, mcs_key, r))
     rows.sort(key=lambda x: -(x[2].get("retry_pct", 0) or 0))
     if rows:
         lines.append("")
         lines.append(f"표본 ≥{MIN_SAMPLE} MCS의 retry (retry% 내림차순):")
         lines.append("")
-        lines.append("| PHY | MCS | 전체 | Retry | Retry% |")
+        base_label = "데이터" if _has_retry_policy(structured) else "전체"
+        lines.append(f"| PHY | MCS | {base_label} | Retry | Retry% |")
         lines.append("|---|---|---|---|---|")
         for phy, mcs_key, r in rows[:15]:
             label = (
@@ -960,7 +972,7 @@ def _device_phy_section(structured: Dict[str, Any]) -> List[str]:
             )
             lines.append(
                 f"| {_clean_cell(phy)} | {_clean_cell(label)} | "
-                f"{r.get('total', 0):,} | {r.get('retry', 0):,} | "
+                f"{_retry_base(r):,} | {r.get('retry', 0):,} | "
                 f"{r.get('retry_pct', 0)}% |"
             )
     lines.append("")
@@ -986,7 +998,10 @@ def build_report_markdown(result: Dict[str, Any]) -> str:
     # 두괄식 — 판정/최상위 문제를 제목 바로 아래에서 먼저 보여준다.
     out.extend(_summary_section(diagnosis))
     out.extend(_devices_section(structured))
-    out.extend(_health_section(diagnosis))
+    out.extend(_health_section(
+        diagnosis,
+        f" ({RETRY_BASIS_LABEL} 기준)" if _has_retry_policy(structured) else "",
+    ))
     out.extend(_ping_section(structured))
     out.extend(_roaming_section(structured))
     out.extend(_station_log_section(structured, diagnosis))

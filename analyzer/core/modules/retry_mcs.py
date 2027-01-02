@@ -1,12 +1,14 @@
 """2. Retry MCS 분포 + Rate Fallback 패턴 분석"""
 from collections import Counter
 from typing import List, Dict
-from ..models import Frame, AnalysisSection
+from ..models import Frame, AnalysisSection, retry_rate
 from ..detector import mac_name
 
 
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines = []
+    # ACK·Beacon이 사이에 저장돼 있어도 같은 재전송 체인으로 본다.
+    frames = [f for f in frames if f.is_unicast_data]
 
     mcs_total = Counter()
     mcs_retry = Counter()
@@ -26,7 +28,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     for mcs in sorted(mcs_total.keys()):
         t = mcs_total[mcs]
         r = mcs_retry[mcs]
-        rate = r * 100.0 / t if t > 0 else 0
+        rate = retry_rate(r, t)
         bar = "#" * int(rate / 2)
         lines.append(f"MCS{mcs:>2} | {t:>6} | {r:>6} | {rate:>5.1f}% | {bar}")
 

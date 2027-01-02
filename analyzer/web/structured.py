@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core.channels import ap_channel_map, freq_to_band, freq_to_channel, parse_freq
 from ..core.merge import MergeResult
-from ..core.models import Frame
+from ..core.models import Frame, count_retries, retry_rate
 from ..core.ping_matching import (
     DEFAULT_REPLY_TIMEOUT_SEC,
     LATE_STATUS,
@@ -25,11 +25,16 @@ from ..core.ping_matching import (
 )
 from ..core.thresholds import (
     LOSS_DANGER_PCT,
+    RETRY_BURST_PCT,
     RETRY_DANGER_PCT,
+    RETRY_POLICY,
+    RETRY_WARN_PCT,
     ROAM_GAP_DANGER_MS,
     STA_ROAM_SLOW_MS,
     RSSI_DANGER_DBM,
     RSSI_WARN_DBM,
+    is_retry_burst,
+    retry_rate_score,
     retry_severity,
     rssi_severity,
 )
@@ -106,7 +111,7 @@ def _structured_sniffer_compare(
     항상 전체 구간 기준 mr.stats를 재노출한다.
 
     per_source 계약(analyzer/core/merge.py MergeResult 주석): 여기서 소비하는
-    필드는 epoch·retry·rssi뿐 — 셋 다 _MERGEABLE_DECODED_FIELDS에 없어 대표
+    필드는 epoch·retry·rssi·subtype·ra뿐 — 모두 _MERGEABLE_DECODED_FIELDS에 없어 대표
     필드 차용 오염을 받지 않고, 재번호되는 number는 쓰지 않으므로 병합 전
     스냅샷이 필요 없다(tests/test_sniffer_compare.py의 가드 테스트로 고정).
     """
@@ -116,6 +121,7 @@ def _structured_sniffer_compare(
     for tag, frames in mr.per_source.items():
         counts: "Counter[int]" = Counter()
         retries: "Counter[int]" = Counter()
+        bases: "Counter[int]" = Counter()
         rssi_sum: Dict[int, int] = {}
         rssi_n: Dict[int, int] = {}
         for f in frames:
@@ -129,8 +135,10 @@ def _structured_sniffer_compare(
                 continue
             sec = int(f.epoch)
             counts[sec] += 1
-            if f.retry:
-                retries[sec] += 1
+            if f.is_unicast_data:
+                bases[sec] += 1
+                if f.retry:
+                    retries[sec] += 1
             r = f.rssi_first
             if r is not None:
                 rssi_sum[sec] = rssi_sum.get(sec, 0) + r
@@ -148,6 +156,7 @@ def _structured_sniffer_compare(
                     "epoch": sec,
                     "frames": counts.get(sec, 0),
                     "retry": retries.get(sec, 0),
+                    "retry_base": bases.get(sec, 0),
                     "rssi_avg": round(rssi_sum[sec] / n, 1) if n else None,
                 })
         series[tag] = timeline
@@ -178,7 +187,7 @@ def _structured_overview(
     proto_counts = Counter(f.protocol for f in frames)
     subtype_counts = Counter(f.subtype for f in frames)
     type_counts = Counter(f.frame_type for f in frames)
-    retry_count = sum(1 for f in frames if f.retry)
+    retry_count, retry_base = count_retries(frames)
 
     # MAC ↔ IP 매핑 — 관찰된 IP 양측 추출:
     #   송신(TA=mac)의 ip.src + 수신(RA=mac)의 ip.dst
@@ -262,7 +271,11 @@ def _structured_overview(
         "time_start": frames[0].timestamp,
         "time_end": frames[-1].timestamp,
         "retry_count": retry_count,
-        "retry_pct": round(retry_count * 100.0 / n, 2) if n else 0,
+        "retry_base": retry_base,
+        "retry_pct": round(retry_rate(retry_count, retry_base), 2),
+        # 이 결과의 재시도율이 무엇을 분모로 쓰고 어떤 경계로 판정했는지. 키가 없는
+        # 결과는 전체 프레임을 분모로 쓰던 것이라 화면·AI가 예전 경계로 읽는다.
+        "retry_policy": dict(RETRY_POLICY),
         "type_dist": dict(type_counts),
         "protocol_dist": dict(proto_counts.most_common(20)),
         "subtype_dist": dict(subtype_counts.most_common(20)),
@@ -274,11 +287,13 @@ def _structured_overview(
 def _retry_per_sec(device_frames: List[Frame]) -> List[Dict[str, Any]]:
     """장치(ta)의 송신 프레임을 초 단위로 묶어 retry%를 집계한다.
 
-    각 초의 {retry 프레임 수, 전체 프레임 수, retry_pct}를 epoch 오름차순으로 반환.
-    rssi 유무와 무관하게 그 장치가 송신한 모든 프레임이 분모(total)에 들어간다
-    (retry는 rssi 없는 프레임에도 set될 수 있으므로).
+    각 초의 {retry 프레임 수, 전체 프레임 수, 분모(retry_base), retry_pct}를 epoch
+    오름차순으로 반환. total은 그 장치가 송신한 모든 프레임으로, 화면의 초당 프레임
+    수 그래프가 쓴다. rssi 유무는 가리지 않는다(retry는 rssi 없는 프레임에도 set된다).
     """
-    by_sec: Dict[int, Dict[str, int]] = defaultdict(lambda: {"retry": 0, "total": 0})
+    by_sec: Dict[int, Dict[str, int]] = defaultdict(
+        lambda: {"retry": 0, "retry_base": 0, "total": 0}
+    )
     for f in device_frames:
         # epoch 없는/비유한 프레임이 build 전체를 깨지 않도록 방어 —
         # _structured_per_second와 동일 (int(nan)→ValueError, PR #27 리뷰).
@@ -286,14 +301,17 @@ def _retry_per_sec(device_frames: List[Frame]) -> List[Dict[str, Any]]:
             continue
         b = by_sec[int(f.epoch)]
         b["total"] += 1
-        if f.retry:  # Frame.retry는 bool — truthy면 재전송. None/0/False는 비-retry로 본다.
-            b["retry"] += 1
+        if f.is_unicast_data:
+            b["retry_base"] += 1
+            if f.retry:  # Frame.retry는 bool — truthy면 재전송. None/0/False는 비-retry로 본다.
+                b["retry"] += 1
     return [
         {
             "epoch": sec,
             "retry": b["retry"],
             "total": b["total"],
-            "retry_pct": round(b["retry"] * 100.0 / b["total"], 1) if b["total"] else 0.0,
+            "retry_base": b["retry_base"],
+            "retry_pct": round(retry_rate(b["retry"], b["retry_base"]), 1),
         }
         for sec, b in sorted(by_sec.items())
     ]
@@ -695,6 +713,7 @@ def _structured_per_second(frames: List[Frame]) -> Dict[str, Any]:
     """
     sec_counts: "Counter[int]" = Counter()
     retry_counts: "Counter[int]" = Counter()
+    retry_bases: "Counter[int]" = Counter()
     byte_counts: "Counter[int]" = Counter()
     data_byte_counts: "Counter[int]" = Counter()
     for f in frames:
@@ -702,8 +721,10 @@ def _structured_per_second(frames: List[Frame]) -> Dict[str, Any]:
             continue
         sec = int(f.epoch)
         sec_counts[sec] += 1
-        if f.retry:
-            retry_counts[sec] += 1
+        if f.is_unicast_data:
+            retry_bases[sec] += 1
+            if f.retry:
+                retry_counts[sec] += 1
         # throughput용 바이트 집계 — bytes는 전체(frame.len 합), data_bytes는
         # Data 타입만. Mbps 환산은 소비자(프론트/리포트)가 ×8/1e6으로 수행.
         byte_counts[sec] += f.length
@@ -718,6 +739,7 @@ def _structured_per_second(frames: List[Frame]) -> Dict[str, Any]:
             "epoch": sec,
             "total": sec_counts.get(sec, 0),
             "retry": retry_counts.get(sec, 0),
+            "retry_base": retry_bases.get(sec, 0),
             "bytes": byte_counts.get(sec, 0),
             "data_bytes": data_byte_counts.get(sec, 0),
         }
@@ -737,7 +759,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
 
     type_dist = Counter(f.frame_type for f in dev_frames)
     subtype_dist = Counter(f.subtype for f in dev_frames)
-    retry_count = sum(1 for f in dev_frames if f.retry)
+    retry_count, retry_base = count_retries(dev_frames)
 
     subtype_named = {}
     for st, cnt in subtype_dist.most_common(20):
@@ -754,10 +776,8 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
         "HT": Counter(), "VHT": Counter(), "HE": Counter(),
         "EHT": Counter(), "Legacy": Counter(),
     }
-    phy_retry: Dict[str, "Counter[str]"] = {
-        "HT": Counter(), "VHT": Counter(), "HE": Counter(),
-        "EHT": Counter(), "Legacy": Counter(),
-    }
+    phy_retry: Dict[str, "Counter[str]"] = defaultdict(Counter)
+    phy_base: Dict[str, "Counter[str]"] = defaultdict(Counter)
     phy_frame_count: "Counter[str]" = Counter()
     # NSS(공간 스트림) 차원. HT는 MCS에서 파생, VHT/HE/EHT는 캡처 필드에서 온다
     # (Frame.nss_int). 캡처가 NSS를 안 실어주면 비어 있고, 그때 프론트는 기존
@@ -765,6 +785,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
     nss_buckets: Dict[str, "Counter[str]"] = defaultdict(Counter)
     mcs_nss_total: Dict[str, "Counter[Any]"] = defaultdict(Counter)
     mcs_nss_retry: Dict[str, "Counter[Any]"] = defaultdict(Counter)
+    mcs_nss_base: Dict[str, "Counter[Any]"] = defaultdict(Counter)
     for f in tx_frames:
         phy = getattr(f, "mcs_phy", "") or ""
         if phy in ("HT", "VHT", "HE", "EHT"):
@@ -779,28 +800,34 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                 continue
         phy_buckets[phy][key] += 1
         phy_frame_count[phy] += 1
-        if f.retry:
-            phy_retry[phy][key] += 1
+        counted = f.is_unicast_data
+        if counted:
+            phy_base[phy][key] += 1
+            if f.retry:
+                phy_retry[phy][key] += 1
         # Legacy는 NSS 개념이 없어 제외 (getattr — 구버전 Frame 호환).
         nss = getattr(f, "nss_int", None) if phy != "Legacy" else None
         if nss is not None:
             nss_key = str(nss)
             nss_buckets[phy][nss_key] += 1
             mcs_nss_total[phy][(key, nss_key)] += 1
-            if f.retry:
-                mcs_nss_retry[phy][(key, nss_key)] += 1
+            if counted:
+                mcs_nss_base[phy][(key, nss_key)] += 1
+                if f.retry:
+                    mcs_nss_retry[phy][(key, nss_key)] += 1
     mcs_by_phy = {
         phy: dict(sorted(c.items(), key=lambda kv: float(kv[0])))
         for phy, c in phy_buckets.items() if c
     }
-    # MCS별 retry: 각 PHY+MCS의 {total, retry, retry_pct} (mcs_by_phy와 동일 키 구조).
+    # MCS별 retry: 각 PHY+MCS의 {total, retry, retry_base, retry_pct}
+    # (mcs_by_phy와 동일 키 구조 — 데이터 프레임이 없는 MCS도 분모 0으로 남긴다).
     mcs_retry_by_phy = {
         phy: {
             k: {
                 "total": phy_buckets[phy][k],
                 "retry": phy_retry[phy][k],
-                "retry_pct": round(phy_retry[phy][k] * 100 / phy_buckets[phy][k], 1)
-                if phy_buckets[phy][k] else 0,
+                "retry_base": phy_base[phy][k],
+                "retry_pct": round(retry_rate(phy_retry[phy][k], phy_base[phy][k]), 1),
             }
             for k in sorted(phy_buckets[phy], key=lambda x: float(x))
         }
@@ -812,7 +839,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
         for phy, c in nss_buckets.items() if c
     }
     # PHY × MCS × NSS 교차 — 같은 MCS라도 1SS/2SS 중 어느 쪽이 retry가 높은지
-    # 구분한다. 값 구조는 mcs_retry_by_phy와 동일 {total, retry, retry_pct}.
+    # 구분한다. 값 구조는 mcs_retry_by_phy와 동일하다.
     mcs_nss_by_phy: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for phy, counts in mcs_nss_total.items():
         if not counts:
@@ -822,10 +849,12 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
             counts.items(), key=lambda kv: (float(kv[0][0]), int(kv[0][1]))
         ):
             retried = mcs_nss_retry[phy][(mcs_key, nss_key)]
+            base = mcs_nss_base[phy][(mcs_key, nss_key)]
             per_mcs.setdefault(mcs_key, {})[nss_key] = {
                 "total": total,
                 "retry": retried,
-                "retry_pct": round(retried * 100 / total, 1) if total else 0,
+                "retry_base": base,
+                "retry_pct": round(retry_rate(retried, base), 1),
             }
         mcs_nss_by_phy[phy] = per_mcs
     phy_summary = dict(phy_frame_count)
@@ -876,13 +905,15 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
             b = agg[bi]
             if b is None:
                 b = agg[bi] = {
-                    "total": 0, "retry": 0, "tx_total": 0,
+                    "total": 0, "retry": 0, "retry_base": 0, "tx_total": 0,
                     "phy_mcs": Counter(), "legacy": Counter(),
                     "phy_mode": Counter(), "mcs_sum": 0, "mcs_n": 0,
                 }
             b["total"] += 1
-            if f.retry:
-                b["retry"] += 1
+            if f.is_unicast_data:
+                b["retry_base"] += 1
+                if f.retry:
+                    b["retry"] += 1
             # bucket별 MCS / PHY 통계 (송신 프레임 기준)
             if not is_tx(f):
                 continue
@@ -911,6 +942,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                         "epoch": bucket_start,
                         "total": 0,
                         "retry": 0,
+                        "retry_base": 0,
                         "retry_pct": 0,
                         "mcs_breakdown": "",
                         "avg_mcs": None,
@@ -922,6 +954,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                 continue
             total = b["total"]
             retries = b["retry"]
+            base = b["retry_base"]
             combined = b["phy_mcs"] + b["legacy"]
             mcs_breakdown = ", ".join(
                 f"{k}×{v:,}" for k, v in combined.most_common(5)
@@ -936,7 +969,8 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                     "epoch": bucket_start,
                     "total": total,
                     "retry": retries,
-                    "retry_pct": round(retries * 100 / total, 1) if total else 0,
+                    "retry_base": base,
+                    "retry_pct": round(retry_rate(retries, base), 1),
                     "mcs_breakdown": mcs_breakdown,
                     "avg_mcs": avg_mcs,
                     "legacy_pct": legacy_pct,
@@ -945,13 +979,13 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                 }
             )
 
-        # retry 피크 구간 zoom-in (top 3 retry%, total>50인 bucket)
+        # retry 피크 구간 zoom-in (주의 경계 이상 중 top 3, 데이터 프레임 50개 초과)
         candidate_peaks = sorted(
-            [b for b in per_bucket if b.get("total", 0) > 50],
+            [b for b in per_bucket if b["retry_base"] > 50],
             key=lambda b: -b.get("retry_pct", 0),
         )[:3]
         for pk in candidate_peaks:
-            if pk.get("retry_pct", 0) < 10:
+            if pk["retry_pct"] < RETRY_WARN_PCT:
                 break
             pk_start = pk["epoch"]
             pk_end = pk_start + bucket_size
@@ -967,7 +1001,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                 if not sub:
                     continue
                 sub_total = len(sub)
-                sub_retry = sum(1 for f in sub if f.retry)
+                sub_retry, sub_base = count_retries(sub)
                 sub_tx = [f for f in sub if is_tx(f)]
                 sub_mcs_counts: "Counter[str]" = Counter()
                 for f in sub_tx:
@@ -987,7 +1021,8 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                     "epoch": sub_start,
                     "total": sub_total,
                     "retry": sub_retry,
-                    "retry_pct": round(sub_retry * 100 / sub_total, 1) if sub_total else 0,
+                    "retry_base": sub_base,
+                    "retry_pct": round(retry_rate(sub_retry, sub_base), 1),
                     "tx_total": len(sub_tx),
                     "mcs_breakdown": sub_breakdown,
                 })
@@ -996,6 +1031,7 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
                 "duration": bucket_size,
                 "total": pk.get("total", 0),
                 "retry": pk.get("retry", 0),
+                "retry_base": pk["retry_base"],
                 "retry_pct": pk.get("retry_pct", 0),
                 "sub_buckets": sub_buckets,
             })
@@ -1008,9 +1044,8 @@ def _device_entry_stats(dev_frames, is_tx, mac: str, role: str) -> Dict[str, Any
         "type_dist": dict(type_dist),
         "subtype_dist": subtype_named,
         "retry_count": retry_count,
-        "retry_pct": round(retry_count * 100 / len(dev_frames), 1)
-        if dev_frames
-        else 0,
+        "retry_base": retry_base,
+        "retry_pct": round(retry_rate(retry_count, retry_base), 1),
         "mcs_dist": mcs_named,
         "mcs_by_phy": mcs_by_phy,
         "mcs_retry_by_phy": mcs_retry_by_phy,
@@ -1057,10 +1092,6 @@ def _structured_system_stats(frames: List[Frame], index) -> Dict[str, Any]:
 _WIRED_LOSS_WINDOW_SEC = 2.0
 #: 대조하는 streak 수 상한 — 이슈 목록 폭주 방지
 _WIRED_LOSS_MAX_STREAKS = 20
-#: 재전송 "폭주"로 인정하는 최소 건수/비율 — 이 둘을 모두 넘겨야 이상 징후로 본다.
-#: 낱개 retry는 정상 동작이라 이상 징후에 포함하지 않는다.
-_WIRED_LOSS_RETRY_MIN = 3
-_WIRED_LOSS_RETRY_PCT = 30.0
 
 
 def _cliffs_overlapping_window(signal_cliffs, win, allow_names=None):
@@ -1388,8 +1419,8 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
     시 **그 streak만** 전체-무선 대조로 폴백하되 귀속이 불확실하므로 severity를
     high→medium으로 낮추고 msg에 명시한다.
 
-    이상 징후 = 로밍/해제 프레임 ≥1 또는 재전송 폭주(_WIRED_LOSS_RETRY_MIN건 이상 &&
-    _WIRED_LOSS_RETRY_PCT% 이상) 또는 창과 겹치는 signal_cliff ≥1 (스펙 §4).
+    이상 징후 = 로밍/해제 프레임 ≥1 또는 재전송 폭주(is_retry_burst — 최소 건수를 넘고
+    재시도율이 위험 경계 초과) 또는 창과 겹치는 signal_cliff ≥1 (스펙 §4).
     낱개 retry(폭주 미달)만으로는 이상 징후로 보지 않는다 — 정상 동작 범위.
 
     frame_refs는 무선 pcap의 frame.number다 — 유선 프레임 번호를 섞으면 프레임
@@ -1471,13 +1502,9 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
         # DeAuth(12)는 is_roaming_related(ROAMING_SUBTYPES)가 이미 포함하므로
         # 여기선 그것만으로 안 잡히는 DisAssoc(10)만 보강한다.
         roam = [f for f in scoped if f.is_roaming_related or f.subtype == "10"]
-        data_frames = [f for f in scoped if f.is_data]
-        retry_frames = [f for f in data_frames if f.retry]
-        retry_pct = (len(retry_frames) * 100.0 / len(data_frames)) if data_frames else 0.0
-        retry_burst = (
-            len(retry_frames) >= _WIRED_LOSS_RETRY_MIN
-            and retry_pct >= _WIRED_LOSS_RETRY_PCT
-        )
+        retry_frames = [f for f in scoped if f.retry and f.is_unicast_data]
+        retried, retry_base = count_retries(scoped)
+        retry_burst = is_retry_burst(retried, retry_base, RETRY_DANGER_PCT)
         cliffs = _cliffs_overlapping_window(signal_cliffs, win, cliff_names)
 
         reasons = []
@@ -1485,7 +1512,7 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
             reasons.append(f"로밍/해제 {len(roam)}건")
         if retry_burst:
             reasons.append(
-                f"재전송 폭주({len(retry_frames)}/{len(data_frames)}={retry_pct:.0f}%)"
+                f"재전송 폭주({retried}/{retry_base}={retry_rate(retried, retry_base):.0f}%)"
             )
         if cliffs:
             reasons.append(f"RSSI 절벽 {len(cliffs)}건")
@@ -1568,7 +1595,7 @@ def _structured_diagnosis(
         or ping_stats.get("req_total_raw") or ping_stats.get("reply_total_raw")
     )
 
-    retry_score = max(0, 100 - retry_pct * 5)
+    retry_score = retry_rate_score(retry_pct)
     # gap 측정 불가 시퀀스는 느린지 아닌지 **알 수 없다**. 분모에 그대로 넣으면
     # "느린 로밍 비율"이 희석돼 점수가 낙관적으로 부풀려진다 — 극단적으로 전량
     # 측정 불가면 만점이 나와 "캡처가 나쁠수록 건강해 보이는" 역전이 생긴다.
@@ -1642,7 +1669,7 @@ def _structured_diagnosis(
         sta_roams = [s for s in roam_seqs if s.get("sta") == mac]
         sta_slow_roams = [s for s in sta_roams if s.get("is_slow")]
 
-        s_retry = max(0, 100 - sta_retry * 5)
+        s_retry = retry_rate_score(sta_retry)
         s_rssi = 100
         if rssi_avg is not None:
             s_rssi = max(0, min(100, (rssi_avg + 90) * 2.5))
@@ -1699,19 +1726,19 @@ def _structured_diagnosis(
                 refs, window, signal_type="high_retry",
             )
         # PHY/MCS retry 핫스팟 — 특정 PHY+MCS에 retry가 집중된 경우. 표본>=30 &
-        # retry_pct가 STA 평균의 2배 또는 50% 이상인 버킷 중 최악 1건만 emit
+        # retry_pct가 50% 이상이고 STA 평균보다 20%p 이상 높은 버킷 중 최악 1건만 emit
         # (issue flooding 방지). 근거는 그 PHY+MCS의 retry 프레임.
         mcs_retry_by_phy = ds.get("mcs_retry_by_phy", {})
-        hotspot_threshold = max(50, sta_retry * 2)
+        hotspot_threshold = max(50, sta_retry + RETRY_WARN_PCT)
         hotspots = []
         for phy, mcs_map in mcs_retry_by_phy.items():
             for mcs_key, r in mcs_map.items():
-                if r.get("total", 0) >= 30 and r.get("retry_pct", 0) >= hotspot_threshold:
+                if r.get("retry_base", 0) >= 30 and r.get("retry_pct", 0) >= hotspot_threshold:
                     hotspots.append((phy, mcs_key, r))
         if hotspots:
             phy, mcs_key, r = max(hotspots, key=lambda x: x[2].get("retry_pct", 0))
             retry_pct_h = r.get("retry_pct", 0)
-            total_h = r.get("total", 0)
+            total_h = r.get("retry_base", 0)
             retry_h = r.get("retry", 0)
             label = (
                 f"Legacy {mcs_key}Mbps" if phy == "Legacy" else f"{phy} MCS{mcs_key}"
@@ -1719,7 +1746,7 @@ def _structured_diagnosis(
             refs, window = ev.mcs_hotspot_evidence(mac, phy, mcs_key, frames, index)
             _add_issue(
                 {
-                    "severity": "high" if retry_pct_h >= 60 else "medium",
+                    "severity": "high" if retry_pct_h >= RETRY_BURST_PCT else "medium",
                     "msg": f"{label} retry {retry_pct_h}% ({retry_h}/{total_h}) — 특정 MCS 집중 재전송",
                     "action": "rate adaptation/간섭 점검, 해당 MCS 고정 사용 여부 확인",
                 },

@@ -14,6 +14,7 @@ class _Frame:
     def __init__(self, epoch, retry):
         self.epoch = epoch
         self.retry = retry
+        self.is_unicast_data = True
 
 
 def test_retry_per_sec_empty():
@@ -23,8 +24,8 @@ def test_retry_per_sec_empty():
 def test_retry_per_sec_basic():
     out = _retry_per_sec([_Frame(100.1, True), _Frame(100.5, False), _Frame(101.2, True)])
     assert out == [
-        {"epoch": 100, "retry": 1, "total": 2, "retry_pct": 50.0},
-        {"epoch": 101, "retry": 1, "total": 1, "retry_pct": 100.0},
+        {"epoch": 100, "retry": 1, "total": 2, "retry_base": 2, "retry_pct": 50.0},
+        {"epoch": 101, "retry": 1, "total": 1, "retry_base": 1, "retry_pct": 100.0},
     ]
 
 
@@ -83,7 +84,7 @@ def test_ping_per_sec_ip_identifies_sta_without_mac():
 def test_retry_per_sec_skips_none_epoch():
     # epoch 없는 프레임은 건너뛰고 build를 깨지 않는다.
     out = _retry_per_sec([_Frame(None, True), _Frame(100.1, False)])
-    assert out == [{"epoch": 100, "retry": 0, "total": 1, "retry_pct": 0.0}]
+    assert out == [{"epoch": 100, "retry": 0, "total": 1, "retry_base": 1, "retry_pct": 0.0}]
 
 
 def test_ping_per_sec_ip_fallback_key_when_no_sta():
@@ -107,7 +108,7 @@ from analyzer.web.structured import (  # noqa: E402
 )
 
 
-def _f(number, epoch, *, ta="", ra="", retry=False, subtype="40",
+def _f(number, epoch, *, ta="", ra="cc", retry=False, subtype="40",
        mcs="", mcs_phy="", data_rate="", rssi="", nss=""):
     return Frame(
         number=number, epoch=epoch, timestamp="", retry=retry, subtype=subtype,
@@ -129,17 +130,17 @@ def test_device_bucket_stats_exact_values_with_empty_gap():
 
     assert entry["per_bucket"] == [
         {
-            "epoch": 1000, "total": 3, "retry": 1, "retry_pct": 33.3,
+            "epoch": 1000, "total": 3, "retry": 1, "retry_base": 3, "retry_pct": 33.3,
             "mcs_breakdown": "HT MCS7×2", "avg_mcs": 7.0, "legacy_pct": 0,
             "tx_total": 2, "phy_mode_dist": {"HT": 2},
         },
         {
-            "epoch": 1010, "total": 0, "retry": 0, "retry_pct": 0,
+            "epoch": 1010, "total": 0, "retry": 0, "retry_base": 0, "retry_pct": 0,
             "mcs_breakdown": "", "avg_mcs": None, "legacy_pct": 0,
             "tx_total": 0, "phy_mode_dist": {},
         },
         {
-            "epoch": 1020, "total": 1, "retry": 0, "retry_pct": 0.0,
+            "epoch": 1020, "total": 1, "retry": 0, "retry_base": 1, "retry_pct": 0.0,
             "mcs_breakdown": "Legacy 6Mbps×1", "avg_mcs": None,
             "legacy_pct": 100.0, "tx_total": 1, "phy_mode_dist": {"Legacy": 1},
         },
@@ -164,7 +165,7 @@ def test_device_bucket_stats_skips_corrupt_epochs():
     entry = _device_entry_stats(frames, lambda f: f.ta == "aa", "aa", "STA")
     assert entry["per_bucket"] == [
         {
-            "epoch": 1000, "total": 1, "retry": 0, "retry_pct": 0.0,
+            "epoch": 1000, "total": 1, "retry": 0, "retry_base": 1, "retry_pct": 0.0,
             "mcs_breakdown": "", "avg_mcs": None, "legacy_pct": 0,
             "tx_total": 1, "phy_mode_dist": {},
         },
@@ -187,13 +188,13 @@ def test_device_nss_by_phy_and_mcs_cross():
     assert entry["nss_by_phy"] == {"HE": {"1": 2, "2": 2}, "HT": {"2": 1}}
     assert entry["mcs_nss_by_phy"] == {
         "HE": {
-            "4": {"2": {"total": 1, "retry": 0, "retry_pct": 0}},
+            "4": {"2": {"total": 1, "retry": 0, "retry_base": 1, "retry_pct": 0}},
             "7": {
-                "1": {"total": 2, "retry": 1, "retry_pct": 50.0},
-                "2": {"total": 1, "retry": 0, "retry_pct": 0},
+                "1": {"total": 2, "retry": 1, "retry_base": 2, "retry_pct": 50.0},
+                "2": {"total": 1, "retry": 0, "retry_base": 1, "retry_pct": 0},
             },
         },
-        "HT": {"9": {"2": {"total": 1, "retry": 0, "retry_pct": 0}}},
+        "HT": {"9": {"2": {"total": 1, "retry": 0, "retry_base": 1, "retry_pct": 0}}},
     }
     # NSS 스택 합은 기존 MCS 막대 총합과 일치해야 한다 (막대 높이 불변).
     assert entry["mcs_by_phy"]["HE"] == {"4": 1, "7": 3}

@@ -1,7 +1,7 @@
 """8. 분당 통계 (retry 수, 제어트래픽 수, 전체 프레임 수)"""
 from collections import Counter
 from typing import List, Dict
-from ..models import Frame, AnalysisSection
+from ..models import Frame, AnalysisSection, retry_rate
 import time as _time
 
 
@@ -11,6 +11,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         return AnalysisSection(title="8. 분당 통계", lines=["프레임 없음"], summary="없음")
 
     min_total = Counter()
+    min_base = Counter()
     min_retry = Counter()
     min_ctrl = Counter()
     min_ctrl_retry = Counter()
@@ -18,8 +19,10 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     for f in frames:
         minute = int(f.epoch) // 60
         min_total[minute] += 1
-        if f.retry:
-            min_retry[minute] += 1
+        if f.is_unicast_data:
+            min_base[minute] += 1
+            if f.retry:
+                min_retry[minute] += 1
         if f.is_control_traffic:
             min_ctrl[minute] += 1
             if f.retry:
@@ -36,7 +39,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         r = min_retry[minute]
         c = min_ctrl[minute]
         cr = min_ctrl_retry[minute]
-        rpct = r * 100.0 / t if t > 0 else 0
+        rpct = retry_rate(r, min_base[minute])
         bar = "#" * min(int(r / 100), 40)
         lines.append(f"{ts:>12} | {t:>7,} | {r:>7,} | {rpct:>4.0f}% | {c:>5} | {cr:>7} | {bar}")
 
@@ -46,7 +49,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         lines.append("Retry 핫스팟 (>1000/min):")
         for minute, cnt in hotspots:
             ts = _time.strftime("%H:%M", _time.localtime(minute * 60))
-            rpct = cnt * 100.0 / min_total[minute]
+            rpct = retry_rate(cnt, min_base[minute])
             lines.append(f"  {ts}: {cnt:,} retries ({rpct:.0f}%)")
 
     summary = f"{len(all_mins)}분, 핫스팟 {len(hotspots) if hotspots else 0}건"

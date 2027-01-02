@@ -138,7 +138,7 @@ def retry_bucket_evidence(
     if index is None:
         return [], None
     sta_frames = index.by_ta.get(sta_mac, []) + index.by_ra.get(sta_mac, [])
-    retry_frames = [f for f in sta_frames if f.retry]
+    retry_frames = [f for f in sta_frames if f.retry and f.is_unicast_data]
     if not retry_frames:
         return [], None
     from collections import defaultdict
@@ -156,8 +156,8 @@ def retry_bucket_evidence(
 def network_retry_evidence(
     frames: List[Frame], index: Any
 ) -> Tuple[List[int], Optional[Dict[str, float]]]:
-    """네트워크 전체 retry 폭증 — 가장 retry가 많은 10초 버킷(전체 프레임 기준)."""
-    retry_frames = [f for f in frames if f.retry]
+    """네트워크 전체 retry 폭증 — 가장 retry가 많은 10초 버킷."""
+    retry_frames = [f for f in frames if f.retry and f.is_unicast_data]
     if not retry_frames:
         return [], None
     from collections import defaultdict
@@ -190,7 +190,7 @@ def mcs_hotspot_evidence(
         tx = [f for f in frames if f.ta == sta_mac]
     matches: List[Frame] = []
     for f in tx:
-        if not f.retry:
+        if not (f.retry and f.is_unicast_data):
             continue
         f_phy = getattr(f, "mcs_phy", "") or ""
         if phy in _MODERN_PHY:
@@ -389,7 +389,10 @@ def build_debug_block(
     # retry 시계열은 per-frame 단위로 투영한다. per_second 집계(초당 1 dict)를
     # project_retry_series(per-frame 가정)에 그대로 넣으면 bin의 total이 '프레임
     # 수'가 아니라 '초 수'로 집계돼 retry_pct가 수천 %까지 왜곡된다.
-    retry_frame_samples = [{"epoch": f.epoch, "retry": f.retry} for f in frames]
+    # 분모는 다른 재시도율과 같은 데이터 프레임만이다.
+    retry_frame_samples = [
+        {"epoch": f.epoch, "retry": f.retry} for f in frames if f.is_unicast_data
+    ]
     series = {
         "rssi": project_rssi_series(rssi_samples, axis),
         "retry": project_retry_series(retry_frame_samples, axis),
