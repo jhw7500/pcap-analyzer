@@ -572,14 +572,15 @@ def test_diagnosis_passes_the_capture_length(monkeypatch):
     assert seen == [24.0, None]
 
 
-def _diagnose(frames, retry_pct, ping=None):
-    """프레임에서 신호·급강하를 만들어 진단까지 돌린다. retry_pct는 STA1, STA2 차례."""
+def _diagnose(frames, retry_pct, ping=None, roles=None):
+    """프레임에서 신호·급강하를 만들어 진단까지 돌린다. retry_pct는 STA1, STA2, … 차례."""
     from analyzer.web.signal_cliff import analyze_signal_cliffs
     from analyzer.web.structured import _structured_diagnosis, _structured_signal
     from tests.conftest import SAMPLE_ROLES, FrameIndex
 
-    index = FrameIndex(frames, dict(SAMPLE_ROLES))
-    signal = _structured_signal(frames, SAMPLE_ROLES, index)
+    roles = roles or SAMPLE_ROLES
+    index = FrameIndex(frames, dict(roles))
+    signal = _structured_signal(frames, roles, index)
     return _structured_diagnosis({
         "ping": ping or {}, "signal": signal, "signal_cliffs": analyze_signal_cliffs(signal),
         "device_stats": {n: {"retry_pct": p, "retry_base": 100} for n, p in zip(signal["stas"], retry_pct)},
@@ -606,8 +607,40 @@ def test_ping_loss_is_tied_only_to_the_station_that_lost_it():
     for i in range(200):
         for k, sta in enumerate((STA1, STA2)):
             frames.append(make_frame(number=2 * i + k + 1, epoch=1000.0 + i + k / 10, ta=sta, subtype="40", rssi="-50",
-                                     retry=60 <= i < 65, ip_src=f"10.0.0.{k + 1}", ip_dst="10.0.0.9", icmp_type="0"))
-    lost = [{"req_num": 2 * i + 2, "epoch": 1000.0 + i, "status": "loss"} for i in (60, 61, 62)]
+                                     retry=60 <= i < 65, ip_src=f"10.0.0.{k + 1}", ip_dst="10.0.0.9", icmp_type="8"))
+    lost = [{"req_num": 2 * i + 2, "epoch": 1000.0 + i, "status": "loss", "src": "10.0.0.2", "dst": "10.0.0.9", "ident": ""}
+            for i in (60, 61, 62)]
     diag = _diagnose(frames, (30, 30), {"available": True, "stats": {"loss_pct": 10, "total": 200},
                                         "losses": lost, "full_list": lost})
+    assert [(c["sta_mac"], c["title"]) for c in diag["correlations"]] == [(STA2, "혼잡으로 인한 ping loss")]
+
+
+def test_ping_loss_between_stations_is_tied_to_both():
+    """AP를 거치는 ping — 손실된 요청 프레임에는 보낸 장치만 있지만 받는 장치의 재시도도 원인일 수 있다."""
+    from analyzer.web.structured import _structured_ping
+    from tests.conftest import AP1, SAMPLE_ROLES, STA1, STA2, make_frame
+
+    STA3 = "aa:bb:cc:00:00:04"
+    roles = {**SAMPLE_ROLES, STA3: {"role": "STA", "name": "STA3"}}
+    frames = []
+
+    def add(epoch, ta, ra, **kw):
+        frames.append(make_frame(number=len(frames) + 1, epoch=1000.0 + epoch, ta=ta, ra=ra, subtype="40", rssi="-50", **kw))
+
+    for i in range(100):
+        burst = 40 <= i < 50
+        request = {"ip_src": "10.0.0.1", "ip_dst": "10.0.0.2", "icmp_type": "8", "icmp_ident": "7", "icmp_seq": str(i)}
+        reply = {**request, "ip_src": "10.0.0.2", "ip_dst": "10.0.0.1", "icmp_type": "0"}
+        add(i, STA1, AP1, **request)
+        if not burst:
+            add(i + 0.01, AP1, STA2, **request)
+            add(i + 0.02, STA2, AP1, **reply)
+            add(i + 0.03, AP1, STA1, **reply)
+        for k in range(6):
+            add(i + 0.1 + k / 100, STA2, AP1, retry=burst)
+            add(i + 0.2 + k / 100, STA3, AP1, retry=burst)
+    diag = _diagnose(frames, (0, 30, 30), _structured_ping(frames, roles), roles)
+
+    [loss] = [i for i in diag["issues"] if i.get("signal_type") == "high_loss"]
+    assert loss["sta_macs"] == sorted([STA1, STA2])
     assert [(c["sta_mac"], c["title"]) for c in diag["correlations"]] == [(STA2, "혼잡으로 인한 ping loss")]

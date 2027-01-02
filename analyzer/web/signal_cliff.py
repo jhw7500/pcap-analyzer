@@ -10,6 +10,8 @@ SIDE_SEC = 3
 MAX_GAP_SEC = 5
 # 하락의 시작과 끝을 짚을 때 앞뒤 수준과 이만큼 차이 나는 초까지 같은 수준으로 본다.
 EDGE_DB = 3
+# 순간 하락의 앞뒤를 이만큼의 초까지 넓게 보아, 이어진 하락의 한 대목인지 가린다.
+TREND_SEC = 10
 
 
 def _drop_from(point: Dict[str, Any]) -> Optional[float]:
@@ -33,11 +35,12 @@ def _drop_to(point: Dict[str, Any]) -> Optional[float]:
     return point.get("rssi") if value is None else value
 
 
-def _level(points: List[Dict[str, Any]], k: int, step: int) -> List[float]:
-    """k번째 초부터 step 방향으로, 끊기지 않고 본 최대 3초의 신호."""
-    level = [points[k]["rssi"]]
-    while (len(level) < SIDE_SEC and 0 <= k + step < len(points)
-           and abs(points[k + step]["epoch"] - points[k]["epoch"]) <= MAX_GAP_SEC):
+def _level(points: List[Dict[str, Any]], k: int, step: int, size: int = SIDE_SEC) -> List[float]:
+    """k번째 초부터 step 방향으로, 끊기지 않고 본 최대 size초의 신호. 10초 너머는 보지 않는다."""
+    level, origin = [points[k]["rssi"]], points[k]["epoch"]
+    while (len(level) < size and 0 <= k + step < len(points)
+           and abs(points[k + step]["epoch"] - points[k]["epoch"]) <= MAX_GAP_SEC
+           and abs(points[k + step]["epoch"] - origin) <= TREND_SEC):
         k += step
         level.append(points[k]["rssi"])
     return level
@@ -79,11 +82,18 @@ def _sustained_drops(points: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _came_back(points: List[Dict[str, Any]], i: int, j: int) -> bool:
-    """i번째 초에서 j번째 초로 떨어진 신호가 곧 제 수준으로 돌아왔는가."""
+    """i번째 초에서 j번째 초로 떨어진 신호가 곧 제 수준으로 돌아왔는가.
+
+    흔들리면서 천천히 떨어지면 1~2초 만에 10dB가 벌어져 앞뒤 3초는 몇 dB밖에 다르지
+    않다. 그 3초가 제 수준이 아니면 앞뒤 10초를 견주어 하락이 이어졌는지 본다.
+    """
     before, after = _level(points, i, -1), _level(points, j, 1)
     if i == j and len(before) == len(after) == 1:
         return False  # 앞뒤가 비어 있어 돌아왔는지 볼 수 없다
-    return round(median(before) - median(after), 1) < DROP_DB
+    fall = round(median(before) - median(after), 1)
+    if EDGE_DB < fall < DROP_DB:
+        fall = round(median(_level(points, i, -1, TREND_SEC)) - median(_level(points, j, 1, TREND_SEC)), 1)
+    return fall < DROP_DB
 
 
 def _momentary_drops(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
