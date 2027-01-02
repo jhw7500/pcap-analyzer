@@ -95,7 +95,7 @@ PCAP_SSL_CERTFILE=/경로/cert.pem PCAP_SSL_KEYFILE=/경로/key.pem python app.p
 - `https://localhost:8000`으로 연다. HTTP 주소는 더 이상 열리지 않는다.
 - 하나만 지정했거나 파일을 쓸 수 없으면 HTTP로 뜨지 않고 이유를 알리며 끝난다.
 - 암호가 걸린 키는 쓸 수 없다.
-- 사내 인증서가 없을 때 직접 만드는 방법은 [설치 가이드](scripts/release-templates/INSTALL.md#옵션-https로-띄우기)에 있다.
+- 사내 인증서가 없을 때 직접 만드는 방법은 [설치 가이드](scripts/release-templates/INSTALL.md#옵션-https로-띄우기)에 있다. 배포 압축 파일 안에서는 `docs/INSTALL.md`다.
 
 ## 리포트 export
 
