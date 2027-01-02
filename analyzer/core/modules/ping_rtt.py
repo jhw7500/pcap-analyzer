@@ -20,6 +20,15 @@ def analyze(
     pairs = ping.get("pairs", [])
 
     if not pairs:
+        stats = ping["stats"]
+        requests, replies = stats["req_total_raw"], stats["reply_total_raw"]
+        if requests or replies:
+            return AnalysisSection(
+                title="5. Ping RTT 분석",
+                lines=[f"RTT 측정 불가 — 짝이 맞는 요청과 응답이 없음 "
+                       f"(요청 {requests:,}건, 응답 {replies:,}건)"],
+                summary="ping RTT 측정 불가",
+            )
         return AnalysisSection(
             title="5. Ping RTT 분석",
             lines=["ICMP ping 프레임 없음"],

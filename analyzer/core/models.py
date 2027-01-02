@@ -199,6 +199,11 @@ class Frame:
         return self.timestamp
 
 
+def retry_rate_text(retried: int, base: int, digits: int = 1) -> str:
+    """재시도율을 글로 쓴다. 데이터 프레임이 없으면 0%가 아니라 잴 수 없는 것이다."""
+    return f"{retry_rate(retried, base):.{digits}f}%" if base else "측정 불가"
+
+
 def count_retries(frames: Iterable[Frame]) -> Tuple[int, int]:
     """재시도율의 (분자, 분모): 재전송된 데이터 프레임 수와 데이터 프레임 수."""
     retried = base = 0

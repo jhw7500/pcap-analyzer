@@ -113,6 +113,16 @@ def _meta_section(result: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def _input_warnings_section(structured: Dict[str, Any]) -> List[str]:
+    """입력 파일 경고 — 화면 맨 위의 경고 상자와 같은 내용이다."""
+    lines = [
+        f"- `{_clean_code_span(s.get('name', '?'))}`: {_clean_inline(w)}"
+        for s in structured.get("sources") or [] if isinstance(s, dict)
+        for w in s.get("warnings") or []
+    ]
+    return ["## 입력 파일 경고", ""] + lines + [""] if lines else []
+
+
 def _throughput_stats(per_second: Any) -> Dict[str, Any]:
     """per_second.timeline의 bytes로 평균/피크 Mbps 계산. bytes 없으면 {}."""
     if not isinstance(per_second, dict):
@@ -153,6 +163,19 @@ def _throughput_stats(per_second: Any) -> Dict[str, Any]:
     }
 
 
+def _loss_unmeasured_reason(diagnosis: Dict[str, Any]) -> str:
+    """손실을 재지 못한 이유. 예전 결과에는 키가 없고, 그때는 ping이 없는 경우뿐이었다."""
+    summary = diagnosis.get("summary")
+    if isinstance(summary, dict) and summary.get("loss_unmeasured") == "one_way":
+        return "요청이나 응답 한쪽만 잡힘"
+    return "ICMP 트래픽 없음"
+
+
+def _retry_unmeasured(entry: Dict[str, Any]) -> bool:
+    """재시도율의 분모가 0인가. 예전 결과에는 키가 없어 늘 False다."""
+    return entry.get("retry_base") == 0
+
+
 def _summary_section(diagnosis: Dict[str, Any]) -> List[str]:
     """최상단 Executive Summary — 판정·최상위 문제·측정 불가 항목을 두괄식으로.
 
@@ -161,7 +184,8 @@ def _summary_section(diagnosis: Dict[str, Any]) -> List[str]:
     """
     raw_health = diagnosis.get("health")
     health = raw_health if isinstance(raw_health, dict) else {}
-    if health.get("score") is None:
+    measured, total = health.get("measured"), health.get("total")
+    if health.get("score") is None and measured is None:
         return []
     raw_issues = diagnosis.get("issues")
     issues = (
@@ -170,7 +194,16 @@ def _summary_section(diagnosis: Dict[str, Any]) -> List[str]:
     )
     lines = ["## 요약", ""]
     grade = _clean_inline(health.get("grade", ""))
-    verdict = f"**건강도 {health['score']}/100 ({grade})**"
+    partial = measured is not None and measured < total
+    raw_summary = diagnosis.get("summary")
+    summary = raw_summary if isinstance(raw_summary, dict) else {}
+    unanswered = summary.get("loss_unanswered") or 0
+    if health.get("score") is None:
+        verdict = "**건강도 측정 불가**"
+    else:
+        verdict = f"**건강도 {health['score']}/100 ({grade})**"
+        if partial:
+            verdict += f" ({total}개 항목 중 {measured}개로 계산)"
     severity_order = {"high": 0, "medium": 1, "low": 2}
     if issues:
         sev_counts: Dict[str, int] = {}
@@ -201,17 +234,26 @@ def _summary_section(diagnosis: Dict[str, Any]) -> List[str]:
                 line += f" — 조치: {action}"
             lines.append(line)
     else:
-        lines.append(f"{verdict} — 중대 문제 없음")
+        lines.append(verdict + (
+            " — 판단할 수 있는 항목이 없음" if health.get("score") is None
+            else " — 측정한 항목에서는 중대 문제 없음" if partial or unanswered
+            else " — 중대 문제 없음"
+        ))
     # 측정 불가 컴포넌트(None) 명시 — 점수에서 빠진 축을 요약에서 바로 알림.
     raw_scores = diagnosis.get("component_scores")
     scores = raw_scores if isinstance(raw_scores, dict) else {}
     unmeasured = [k for k, v in scores.items() if v is None]
     if unmeasured:
         labels = [
-            "Ping Loss (ICMP 트래픽 없음)" if k == "loss" else _clean_inline(k)
+            f"Ping Loss ({_loss_unmeasured_reason(diagnosis)})" if k == "loss"
+            else _clean_inline(k)
             for k in unmeasured
         ]
         lines.append(f"- 측정 불가: {', '.join(labels)}")
+    if unanswered and "loss" not in unmeasured:
+        lines.append(
+            f"- 일부 측정 불가: Ping Loss (응답이 한 번도 잡히지 않은 흐름의 요청 {unanswered:,}건 제외)"
+        )
     lines.append("")
     return lines
 
@@ -363,18 +405,22 @@ def _sta_diags_section(
         lines.append(f"### {name} `{mac}`")
         if score is not None:
             lines.append(f"- 점수: **{score}**/100")
+        elif "score" in sd:
+            lines.append("- 점수: 측정 불가")
         # 정규화 세부 점수(0-100) — 어느 축이 종합 점수를 끌어내렸는지(화면 miniBar와 동일).
         raw_scores = sd.get("scores")
         scores = raw_scores if isinstance(raw_scores, dict) else {}
+        raw_metrics = sd.get("metrics")
+        metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
         sc_parts = []
         for k, label in (("retry", "Retry"), ("rssi", "RSSI"), ("roaming", "로밍")):
             v = scores.get(k)
             if v is not None:
                 sc_parts.append(f"{label} {v}")
+            elif k in scores and "retry_base" in metrics:
+                sc_parts.append(f"{label} 측정 불가")
         if sc_parts:
             lines.append(f"- 세부 점수: {' · '.join(sc_parts)}")
-        raw_metrics = sd.get("metrics")
-        metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
         m_parts = []
         # 단위 병기 — 'Retry 18.3'처럼 단위 없는 수치는 %인지 건수인지 모호.
         for k, label, unit in (
@@ -386,7 +432,9 @@ def _sta_diags_section(
             ("total_frames", "프레임", "건"),
         ):
             v = metrics.get(k)
-            if v is not None:
+            if k == "retry_pct" and _retry_unmeasured(metrics):
+                m_parts.append("Retry 측정 불가")
+            elif v is not None:
                 m_parts.append(f"{label} {v}{unit}")
                 # "느린 로밍 0회"는 판정 자체가 안 된 경우에도 정상처럼 읽힌다 —
                 # 실제 분모(판정된 로밍 수)를 바로 옆에 병기한다.
@@ -440,6 +488,8 @@ def _health_section(diagnosis: Dict[str, Any], retry_basis: str = "") -> List[st
     if health.get("score") is not None:
         grade = health.get("grade", "")
         lines.append(f"- 전체: **{health['score']}** ({grade})")
+    elif health.get("grade"):
+        lines.append(f"- 전체: {_clean_inline(health['grade'])}")
     if scores:
         # key/value 모두 inline-safe 처리 — 외부 데이터가 |/newline 포함 가능.
         # None = 측정 불가 컴포넌트(예: ICMP 없는 캡처의 loss).
@@ -449,13 +499,15 @@ def _health_section(diagnosis: Dict[str, Any], retry_basis: str = "") -> List[st
         )
         lines.append(f"- 컴포넌트 점수: {score_strs}")
     if "loss" in scores and scores.get("loss") is None:
-        lines.append("- Ping: 측정 불가 — ICMP 트래픽 없음")
+        lines.append(f"- Ping: 측정 불가 — {_loss_unmeasured_reason(diagnosis)}")
     # 요약 지표 — 점수 산출의 원천값을 임계 초과 여부와 무관하게 항상 노출.
     raw_summary = diagnosis.get("summary")
     summary = raw_summary if isinstance(raw_summary, dict) else {}
     if summary:
         s_parts = []
-        if summary.get("retry_pct") is not None:
+        if _retry_unmeasured(summary):
+            s_parts.append("전체 Retry 측정 불가(데이터 프레임 없음)")
+        elif summary.get("retry_pct") is not None:
             s_parts.append(f"전체 Retry {summary['retry_pct']}%{retry_basis}")
         # 판정에 쓴 값을 먼저 쓰고, 유선 확정이면 무선 관측값을 괄호로 병기한다 —
         # 두 값이 다른 건 캡처 커버리지 정보라 감추지 않는다(실측 유선 0.38% vs
@@ -844,13 +896,15 @@ def _ping_section(structured: Dict[str, Any]) -> List[str]:
                 f"- {streak_label} {len(streaks)}곳 — 최장 {worst.get('count', 0)}건"
                 f"/{worst.get('duration_sec', 0)}초 ({_clean_inline(str(worst.get('target', '?')))})"
             )
-    # 측정 불가(ICMP 없음) 캡처 — '응답 0 · Loss 0%'는 무결점으로 오독되므로 N/A 명시
-    comp = (structured.get("diagnosis") or {}).get("component_scores") or {}
+    # 측정 불가 캡처 — '응답 0 · Loss 0%'는 무결점으로 오독되므로 N/A 명시
+    diagnosis = structured.get("diagnosis") or {}
+    comp = diagnosis.get("component_scores") or {}
     if "loss" in comp and comp.get("loss") is None:
-        na_line = "- 측정 불가 — ICMP 트래픽 없음 (RTT/Loss 평가 대상 아님)"
+        reason = _loss_unmeasured_reason(diagnosis)
+        na_line = f"- 측정 불가 — {reason} (RTT/Loss 평가 대상 아님)"
         if gt_lines:
             return ["## Ping / RTT", ""] + gt_lines + [
-                "- 무선 관측 (보조지표): 측정 불가 — ICMP 트래픽 없음", ""]
+                f"- 무선 관측 (보조지표): 측정 불가 — {reason}", ""]
         return ["## Ping / RTT", "", na_line, ""]
     stats = ping.get("stats")
     if not isinstance(stats, dict) or not stats:
@@ -861,14 +915,22 @@ def _ping_section(structured: Dict[str, Any]) -> List[str]:
     if "reply_timeout_sec" in stats:
         parts.append(f"기준 {stats['reply_timeout_sec']:g}초")
         parts.append(f"지연 응답 {stats.get('late_count', 0):,}")
-        parts.append(
-            f"Timeout {stats.get('timeout_pct', 0)}%"
-            f"({stats.get('timeout_count', 0):,})"
-        )
+        if stats.get("timeout_pct", 0) is not None:
+            parts.append(
+                f"Timeout {stats.get('timeout_pct', 0)}%"
+                f"({stats.get('timeout_count', 0):,})"
+            )
     if stats.get("loss_pct") is not None:
         lc = stats.get("loss_count")
         suffix = f"({lc:,})" if isinstance(lc, int) else ""
         parts.append(f"Loss {stats['loss_pct']}%{suffix}")
+    elif "loss_base" in stats:
+        parts.append("Loss 측정 불가")
+    if stats.get("unanswered_requests"):
+        parts.append(
+            f"응답이 한 번도 잡히지 않은 흐름의 요청 {stats['unanswered_requests']:,}건"
+            "(손실률에서 제외)"
+        )
     if stats.get("avg") is not None:
         parts.append(f"평균 RTT {stats['avg']}ms")
     if stats.get("p95") is not None:
@@ -994,6 +1056,7 @@ def build_report_markdown(result: Dict[str, Any]) -> str:
 
     out: List[str] = []
     out.extend(_meta_section(result))
+    out.extend(_input_warnings_section(structured))
     out.extend(_multi_wireless_section(structured))
     # 두괄식 — 판정/최상위 문제를 제목 바로 아래에서 먼저 보여준다.
     out.extend(_summary_section(diagnosis))

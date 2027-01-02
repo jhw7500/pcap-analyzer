@@ -330,7 +330,7 @@ class TestAggregatedEchoes:
             _packed(3, 1001.0, [_tcp(src=OTHER_IP), _echo(2), _echo(3)]),
             _req(4, 1002.0, 4), _reply(4, 1002.01, 5),
         ]
-        losses = ping_loss._find_losses(frames, {})
+        losses = ping_loss._find_losses(frames, build_ping_matches(frames, {}))
 
         assert [(f.ip_src, f.icmp_seq) for f in losses] == [(STA_IP, "2"), (STA_IP, "3")]
 
@@ -345,7 +345,7 @@ class TestAggregatedEchoes:
             make_frame(number=4, epoch=1001.01, ip_src=OTHER_IP, ip_dst=STA_IP,
                        icmp_type="0", icmp_ident="200", icmp_seq="2"),
         ]
-        losses = ping_loss._find_losses(frames, {})
+        losses = ping_loss._find_losses(frames, build_ping_matches(frames, {}))
 
         assert [(f.ip_dst, f.icmp_ident, f.icmp_seq) for f in losses] == [(DST_IP, IDENT, "2")]
 

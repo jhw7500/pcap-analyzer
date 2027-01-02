@@ -32,7 +32,9 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
             worst = min(tx_frames, key=lambda f: f.rssi_first)
             lines.append(f"  최저 RSSI: {worst.rssi_first}dBm (#{worst.number}, {worst.time_short})")
         else:
-            lines.append("  TX 프레임 없음")
+            sent = index.by_ta.get(sta) if index else any(f.ta == sta for f in frames)
+            lines.append("  TX RSSI 측정 불가 (캡처에 신호 세기가 없음)" if sent
+                         else "  TX 프레임 없음")
 
         if rx_frames:
             rssis = [f.rssi_first for f in rx_frames]

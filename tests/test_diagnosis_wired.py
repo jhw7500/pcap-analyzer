@@ -700,8 +700,9 @@ def test_broadcast_deauth_from_unrelated_ap_excluded_via_global_bssid():
     assert len(cands) == 1
     c = cands[0]
     assert c["issue"]["severity"] == "medium"
-    assert "이상 징후 없음" in c["issue"]["msg"]
-    assert 2 not in c["refs"]
+    # 창 안에 이 STA의 프레임이 없다 — 이상이 없었던 것이 아니라 본 것이 없다.
+    assert "판단할 수 없음" in c["issue"]["msg"]
+    assert "로밍" not in c["issue"]["msg"]
 
 
 def test_broadcast_deauth_omitted_when_sta_has_no_bssid_anywhere():

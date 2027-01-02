@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 from collections import Counter, defaultdict
-from ..models import Frame, AnalysisSection, count_retries, retry_rate
+from ..models import Frame, AnalysisSection, count_retries, retry_rate, retry_rate_text
 from ..detector import mac_name
 from ..ping_matching import build_ping_matches, split_echoes
 from ..thresholds import RSSI_DANGER_DBM, is_retry_burst, retry_severity
@@ -201,6 +201,7 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
 
     ping_matched_frames: List[Frame] = []
     ping_lost_frames: List[Frame] = []
+    ping_unanswered = 0
     for f in split_echoes(sta_frames):
         if not f.is_icmp_request or f.retry:
             continue
@@ -210,6 +211,8 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
             ping_matched_frames.append(f)
         elif key in loss_set:
             ping_lost_frames.append(f)
+        else:
+            ping_unanswered += 1  # 응답이 한 번도 잡히지 않은 흐름 — 손실인지 모른다
     ping_matched = len(ping_matched_frames)
     ping_lost = len(ping_lost_frames)
     ping_total = ping_matched + ping_lost
@@ -277,11 +280,22 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
             time_window=_window_for(auth_frames),
         ))
 
+    # 경고가 없어도 재지 못한 항목까지 정상이라고 말하지 않는다.
+    unmeasured = [name for name, measured in (
+        ("Retry", retry_base), ("RSSI", rssis), ("Ping", ping_total),
+    ) if not measured]
+
     # 정상 — 경고/정보 결론이 하나도 없을 때도 STA 대표 프레임으로 근거를 부여
     if not diags:
+        if len(unmeasured) == 3:
+            message = "판단 불가 — Retry·RSSI·Ping을 모두 측정할 수 없음"
+        elif unmeasured:
+            message = f"측정한 항목은 정상 (측정 불가: {', '.join(unmeasured)})"
+        else:
+            message = "정상"
         diags.append(Conclusion(
             level="INFO",
-            message="정상",
+            message=message,
             frame_refs=_bounded_refs(sta_frames),
             time_window=_window_for(sta_frames),
         ))
@@ -331,11 +345,13 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
 
     metrics = {
         "total": total,
-        "retry_pct": retry_pct,
+        "retry_text": retry_rate_text(len(retry_frames), retry_base),
         "rssi_avg": rssi_avg,
         "auth_count": auth_count,
         "ping_matched": ping_matched,
         "ping_lost": ping_lost,
+        "ping_unanswered": ping_unanswered,
+        "unmeasured": unmeasured,
     }
     return diags, suggestions, metrics
 
@@ -378,6 +394,7 @@ def analyze(
 
     matched_set, loss_set = _ping_outcome_sets(frames, roles)
     warnings = []
+    unmeasured = []
 
     for sta in sta_macs:
         name = mac_name(sta, roles)
@@ -390,11 +407,16 @@ def analyze(
         # 출력 (근거 기반 결론으로부터 렌더링)
         lines.append(f"--- {name} ({sta}) ---")
         rssi_str = f", RSSI avg: {m['rssi_avg']:.0f}dBm" if m["rssi_avg"] else ""
-        lines.append(f"  프레임: {m['total']:,}, Retry: {m['retry_pct']:.1f}%{rssi_str}")
-        lines.append(
-            f"  로밍: {m['auth_count']}회, "
-            f"Ping: {m['ping_matched']}성공/{m['ping_lost']}손실"
-        )
+        lines.append(f"  프레임: {m['total']:,}, Retry: {m['retry_text']}{rssi_str}")
+        if m["ping_matched"] or m["ping_lost"]:
+            ping_text = f"{m['ping_matched']}성공/{m['ping_lost']}손실"
+        else:
+            ping_text = "측정 불가"
+        if m["ping_unanswered"]:
+            ping_text += f" (응답이 잡히지 않은 흐름의 요청 {m['ping_unanswered']}건)"
+        lines.append(f"  로밍: {m['auth_count']}회, Ping: {ping_text}")
+        if m["unmeasured"]:
+            unmeasured.append(f"{name}({', '.join(m['unmeasured'])})")
 
         for c in diags:
             marker = "!!" if c.level == "WARNING" else "i "
@@ -412,8 +434,12 @@ def analyze(
     if warnings:
         for w in warnings:
             lines.append(f"  !! WARNING: {w}")
+    elif unmeasured:
+        lines.append("  측정한 항목에서는 WARNING 없음")
     else:
         lines.append("  OK: WARNING 없음")
+    if unmeasured:
+        lines.append(f"  측정 불가: {', '.join(unmeasured)}")
 
     summary = f"WARNING {len(warnings)}건, STA {len(sta_macs)}대"
     return AnalysisSection(title="11. 종합 진단", lines=lines, summary=summary)

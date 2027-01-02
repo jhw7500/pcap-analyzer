@@ -40,9 +40,9 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         c = min_ctrl[minute]
         cr = min_ctrl_retry[minute]
         data = min_base[minute]
-        rpct = retry_rate(r, data)
+        rpct = f"{retry_rate(r, data):.0f}%" if data else "-"
         bar = "#" * min(int(r / 100), 40)
-        lines.append(f"{ts:>12} | {t:>7,} | {data:>7,} | {r:>7,} | {rpct:>4.0f}% | {c:>5} | {cr:>7} | {bar}")
+        lines.append(f"{ts:>12} | {t:>7,} | {data:>7,} | {r:>7,} | {rpct:>5} | {c:>5} | {cr:>7} | {bar}")
 
     hotspots = [(m, min_retry[m]) for m in all_mins if min_retry[m] > 1000]
     if hotspots:

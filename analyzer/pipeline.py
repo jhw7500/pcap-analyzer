@@ -308,6 +308,7 @@ def run_analysis(
             alignment_sources[tag] = align_frames
             if _cancelled():
                 return {"cancelled": True}
+        read_warnings: List[str] = []
         file_frames = extract_frames(
             path,
             wpa_passphrase=passphrase,
@@ -319,12 +320,13 @@ def run_analysis(
             tshark_path=_tshark_path,
             cancel_event=cancel_event,
             progress_cb=_frame_progress,
+            warnings_out=read_warnings,
         )
         for f in file_frames:
             f.source = tag
         src_entry = {
             "name": Path(path).name, "role": "wireless",
-            "frame_count": len(file_frames), "warnings": [],
+            "frame_count": len(file_frames), "warnings": read_warnings,
         }
         if len(paths) > 1:
             # tag는 프론트가 sniffer_compare/배지와 sources를 조인하는 키 —
@@ -334,11 +336,18 @@ def run_analysis(
             per_source[tag] = file_frames
         else:
             src_entry["warnings"].append(
-                f"{Path(path).name}: 802.11 프레임이 0건이라 병합에서 제외됨"
+                "읽은 프레임이 없어 병합에서 제외됨" if read_warnings
+                else "802.11 프레임이 0건이라 병합에서 제외됨"
             )
         wireless_sources.append(src_entry)
 
     if not per_source:
+        # 프레임이 없는 것과 파일을 읽다가 실패한 것은 할 일이 다르므로 이유를 함께 준다.
+        detail = " / ".join(
+            w for src in wireless_sources for w in src["warnings"][:-1]
+        )
+        if detail:
+            return {"error": f"{_NO_FRAMES_ERROR} ({detail})", "error_detail": f"({detail})"}
         return {"error": _NO_FRAMES_ERROR}
 
     if _cancelled():
@@ -438,7 +447,11 @@ def run_analysis(
     index = FrameIndex(
         frames,
         roles,
-        analysis_context={"ping_timeout_sec": ping_timeout_sec},
+        analysis_context={
+            "ping_timeout_sec": ping_timeout_sec,
+            "mac_filter": mac_filter,
+            "ip_filter": ip_filter,
+        },
     )
 
     _progress("분석 모듈 실행 중...", 50)

@@ -483,9 +483,13 @@ def build_ping_matches(
     else:
         capture_mode = "none"
 
+    # 손실은 요청과 응답이 모두 잡힌 흐름에서만 잴 수 있다. 한쪽만 잡힌 흐름은 응답이
+    # 없었는지 캡처가 놓쳤는지 모르므로 손실률에서 빼고, 건수만 따로 알린다.
+    answerable_losses = len(losses) - seq_gap_losses
+    loss_base = len(pairs) + answerable_losses
     late_count = sum(1 for p in pairs if p.get("status") == LATE_STATUS)
     on_time_count = len(pairs) - late_count
-    timeout_count = late_count + len(losses)
+    timeout_count = late_count + answerable_losses
     extra_stats = {
         "req_total_raw": req_total_raw,
         "req_retry_bit": req_retry_bit,
@@ -502,6 +506,11 @@ def build_ping_matches(
         "timeout_count": timeout_count,
         "seq_gap_losses": seq_gap_losses,
         "unmeasurable_count": unmeasurable_count,
+        # 손실률의 분모와, 응답을 한 번도 못 본 흐름의 요청 수.
+        "loss_base": loss_base,
+        "unanswered_requests": sum(
+            d["unique_seqs"] for d in flow_diag if d["direction"] == "request-only"
+        ),
         # Phase 2b 교차 검증 결과 — 양방향 흐름에서만 의미 있음
         "verified_cycle": verified_cycle_count,
         "reply_missing": reply_missing_count,      # req만 보임 = 확정 무선 손실 후보
@@ -511,16 +520,14 @@ def build_ping_matches(
         "flows": flow_diag,
     }
     stats = build_ping_stats(pairs, losses, extra=extra_stats)
-    # loss_pct 재정의:
-    # 분모는 "측정 가능한 총 송신 사이클" = matched + losses + unmeasurable
-    # unmeasurable = 단방향 캡처에서 송신은 캡처됐으나 RTT 측정 불가한 케이스
-    measurable_base = len(pairs) + len(losses) + unmeasurable_count
-    if measurable_base:
-        stats["loss_pct"] = round(len(losses) * 100 / measurable_base, 2)
-        stats["timeout_pct"] = round(timeout_count * 100 / measurable_base, 2)
-    else:
-        stats["loss_pct"] = 0
-        stats["timeout_pct"] = 0
+    stats["loss_count"] = answerable_losses
+    # None = 측정 불가. 0으로 두면 ping이 없는 캡처가 "손실 없음"으로 읽힌다.
+    stats["loss_pct"] = (
+        round(answerable_losses * 100 / loss_base, 2) if loss_base else None
+    )
+    stats["timeout_pct"] = (
+        round(timeout_count * 100 / loss_base, 2) if loss_base else None
+    )
 
     return {
         "full_list": full_list,

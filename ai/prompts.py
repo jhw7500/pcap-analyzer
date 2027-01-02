@@ -52,6 +52,13 @@ def _fmt_int(v: Any, default: str = "-") -> str:
         return default
 
 
+def _retry_pct_text(entry: dict) -> str:
+    """재시도율. 분모가 0이면 0%가 아니라 재지 못한 것이다."""
+    if entry.get("retry_base") == 0:
+        return "측정 불가 — 데이터 프레임 없음"
+    return f"{entry.get('retry_pct', 0)}%"
+
+
 def _build_device_section(device_stats: dict, header: str = "## 장치별 상세 통계") -> list:
     """장치별 상세 통계 — 자동차 환경에서 가장 진단가치가 높은 섹션.
 
@@ -65,7 +72,6 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
         role = s.get("role", "?")
         total = s.get("total_frames", 0)
         tx = s.get("tx_frames", 0)
-        retry_pct = s.get("retry_pct", 0)
         retry_n = s.get("retry_count", 0)
         rssi = s.get("rssi_stats", {}) or {}
         phy = s.get("phy_summary", {}) or {}
@@ -74,7 +80,8 @@ def _build_device_section(device_stats: dict, header: str = "## 장치별 상세
         lines.append(f"\n### {name} [{role}]")
         lines.append(
             f"- 프레임: 총 {_fmt_int(total)} / 송신 {_fmt_int(tx)} / "
-            f"Retry {_fmt_int(retry_n)}/{_fmt_int(s.get('retry_base', total))} ({retry_pct}%)"
+            f"Retry {_fmt_int(retry_n)}/{_fmt_int(s.get('retry_base', total))} "
+            f"({_retry_pct_text(s)})"
         )
         if rssi:
             lines.append(
@@ -170,7 +177,8 @@ def _build_roaming_section(roaming: dict) -> list:
     unmeasured_str = f" / gap 측정불가 {len(unmeasured)}회" if unmeasured else ""
     lines.append(
         f"- 총 {len(seqs)}회 / 느린 로밍({slow_rule}) {len(slow)}회 / "
-        f"실패 {len(failed)}회{unmeasured_str}"
+        + (f"실패 {len(failed)}회" if failed else "실패 여부는 판정하지 않음")
+        + unmeasured_str
     )
     if unmeasured:
         lines.append(
@@ -347,11 +355,11 @@ def _build_ping_section(ping: dict) -> list:
     # full_list에서 파생하고, 구버전 result면 저장된 값을 그대로 쓴다.
     pairs = ping_pairs(ping) or []
     losses = ping_losses(ping) or []
+    stats = ping.get("stats", {}) or {}
     total = len(pairs) + len(losses)
-    if total == 0:
+    if total == 0 or stats.get("loss_base") == 0:
         # ICMP 자체가 없는 캡처 — 섹션을 통째로 생략하면 LLM이 RTT/Loss를
         # 추측할 여지가 생기므로 '평가 대상 아님'을 명시한다.
-        stats = ping.get("stats", {}) or {}
         has_icmp = bool(
             ping.get("observations")
             or stats.get("req_total_raw") or stats.get("reply_total_raw")
@@ -363,12 +371,29 @@ def _build_ping_section(ping: dict) -> list:
                 "- 이 캡처에는 ICMP 트래픽이 없어 RTT/Loss는 평가 대상이 아님 "
                 "(측정 불가 — '문제 없음'으로 해석하지 말 것)",
             ]
-        return []
-    loss_pct = len(losses) * 100 / total
+        return [
+            "",
+            "## Ping (ICMP)",
+            f"- 요청 {stats.get('req_total_raw', 0)}건 / 응답 "
+            f"{stats.get('reply_total_raw', 0)}건 중 짝이 맞는 것이 없어 RTT/Loss는 "
+            "측정 불가 (상대가 응답하지 않았는지 캡처가 놓쳤는지 알 수 없음)",
+        ]
     lines = ["", "## Ping (ICMP)"]
-    lines.append(
-        f"- 응답 {len(pairs)} / 미응답 {len(losses)} / loss {loss_pct:.1f}%"
-    )
+    if "loss_base" in stats:
+        lines.append(
+            f"- 응답 {len(pairs)} / 미응답 {stats['loss_count']} / "
+            f"loss {stats['loss_pct']:.1f}%"
+        )
+        if stats.get("unanswered_requests"):
+            lines.append(
+                f"- 응답이 한 번도 잡히지 않은 흐름의 요청 {stats['unanswered_requests']}건은 "
+                "loss에서 뺐다 — 불통인지 캡처 누락인지 이 캡처로는 알 수 없음"
+            )
+    else:
+        loss_pct = len(losses) * 100 / total
+        lines.append(
+            f"- 응답 {len(pairs)} / 미응답 {len(losses)} / loss {loss_pct:.1f}%"
+        )
     if pairs:
         rtts = [p["rtt_ms"] for p in pairs if "rtt_ms" in p]
         if rtts:
@@ -443,8 +468,9 @@ def _build_diagnosis_section(diagnosis: Any) -> list:
     # health/summary는 _structured_diagnosis가 항상 dict로 만든다. 비-dict는
     # (report.py _health_section과 동일 정책으로) 그냥 누락 — stringify하지 않는다.
     if isinstance(health, dict) and health:
+        score = health.get("score", "-")
         lines.append(
-            f"- 전체 health: score={health.get('score','-')} "
+            f"- 전체 health: score={'측정불가' if score is None else score} "
             f"({health.get('grade','-')})"
         )
     scores = diagnosis.get("component_scores") or {}
@@ -462,7 +488,9 @@ def _build_diagnosis_section(diagnosis: Any) -> list:
             "total_frames", "retry_pct", "loss_pct", "loss_pct_used", "loss_basis",
             "roaming_total", "roaming_slow", "delay_zones", "anomaly_count",
         ):
-            if summary.get(k) is not None:
+            if k == "retry_pct" and summary.get("retry_base") == 0:
+                summary_parts.append("retry_pct=측정불가")
+            elif summary.get(k) is not None:
                 summary_parts.append(f"{k}={summary[k]}")
         if summary_parts:
             lines.append(f"- 핵심 지표: {', '.join(summary_parts)}")
@@ -529,7 +557,9 @@ def _build_diagnosis_section(diagnosis: Any) -> list:
             if sd.get("score") is not None:
                 parts.append(f"score={sd['score']}")
             for k in ("retry_pct", "rssi_avg", "rssi_min", "roaming_count", "slow_roaming"):
-                if m.get(k) is not None:
+                if k == "retry_pct" and m.get("retry_base") == 0:
+                    parts.append("retry_pct=측정불가")
+                elif m.get(k) is not None:
                     parts.append(f"{k}={m[k]}")
             lines.append(f"- {name}: {', '.join(parts)}")
 
@@ -634,7 +664,7 @@ def build_review_prompt(structured: dict) -> str:
         retry_basis = f"{RETRY_BASIS_LABEL} {_fmt_int(ov.get('retry_base', 0))}개"
     else:
         retry_basis = "ACK·Beacon을 포함한 전체 프레임"
-    out.append(f"- 전체 Retry율: {ov.get('retry_pct', 0)}% (분모: {retry_basis})")
+    out.append(f"- 전체 Retry율: {_retry_pct_text(ov)} (분모: {retry_basis})")
     out.append(f"- 디바이스: {len(device_stats)}대")
     # 채널/밴드 — overview.channels(신규 키). 구버전 result엔 없어 생략.
     channels = ov.get("channels") or {}
@@ -658,6 +688,13 @@ def build_review_prompt(structured: dict) -> str:
             peak_mbps = max(byte_vals) * 8 / 1e6
             out.append(
                 f"- 처리량: 평균 {avg_mbps:.2f} Mbps / 피크 {peak_mbps:.2f} Mbps"
+            )
+    # 다 읽지 못한 캡처를 전부 본 것처럼 말하지 않게 입력 경고를 함께 준다.
+    for src in structured.get("sources") or []:
+        for w in src.get("warnings") or []:
+            out.append(
+                f"- 입력 파일 경고({_clip(src.get('name', '?'), PROMPT_MAX_REASON_CHARS)}): "
+                f"{_clip(w, PROMPT_MAX_WARNING_CHARS)}"
             )
     # 프레임 타입 분포
     type_dist = ov.get("type_dist") or {}
@@ -715,5 +752,5 @@ def build_review_prompt(structured: dict) -> str:
         "4. **자동차 환경 특수성 고려** — 빠른 로밍, 다중 AP, RSSI 변동, "
         "레거시/HE 혼재 등을 진단에 반영"
     )
-    out.append("5. **전체 평가** — 양호 / 주의 / 위험 + 한 줄 요약")
+    out.append("5. **전체 평가** — 양호 / 주의 / 위험(측정 불가 항목이 많으면 판단 불가) + 한 줄 요약")
     return "\n".join(out)
