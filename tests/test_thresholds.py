@@ -10,7 +10,7 @@ from ai.reviewer import SYSTEM_PROMPT
 
 class TestCanonicalValues:
     def test_constants_match_automotive_baseline(self):
-        assert (th.RETRY_WARN_PCT, th.RETRY_DANGER_PCT) == (5, 15)
+        assert (th.RETRY_WARN_PCT, th.RETRY_DANGER_PCT) == (20, 40)
         assert (th.ROAM_GAP_WARN_MS, th.ROAM_GAP_DANGER_MS) == (50, 100)
         assert th.ROAM_PCAP_TOTAL_SLOW_MS == 100
         assert th.STA_ROAM_SLOW_MS == 150
@@ -26,10 +26,10 @@ class TestCanonicalValues:
 
 class TestSeverityHelpers:
     def test_retry_severity(self):
-        assert th.retry_severity(5) == "good"       # 경계값은 낮은 단계
-        assert th.retry_severity(5.1) == "warn"
-        assert th.retry_severity(15) == "warn"
-        assert th.retry_severity(18.3) == "danger"  # 감사 사례 — 이제 '위험'
+        assert th.retry_severity(20) == "good"      # 경계값은 낮은 단계
+        assert th.retry_severity(20.1) == "warn"
+        assert th.retry_severity(40) == "warn"
+        assert th.retry_severity(44.9) == "danger"
 
     def test_roam_gap_severity(self):
         assert th.roam_gap_severity(50) == "good"

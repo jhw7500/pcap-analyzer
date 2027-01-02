@@ -435,7 +435,7 @@ class TestStructuredDiagnosis:
         """ICMP가 전혀 없는 캡처: loss 컴포넌트는 None(측정 불가)으로 직렬화되고
         건강도는 retry/roaming 가중치만으로 재분배된다 (100점 만점 부풀림 방지)."""
         structured = {
-            "overview": {"total_frames": 1000, "retry_pct": 20},
+            "overview": {"total_frames": 1000, "retry_pct": 50},
             "ping": {"stats": {"loss_pct": 0}, "pairs": [], "losses": []},
             "roaming": {"sequences": []},
             "signal": {"stas": {}},
@@ -446,7 +446,7 @@ class TestStructuredDiagnosis:
         result = _structured_diagnosis(structured)
         assert result["component_scores"]["loss"] is None
         assert result["summary"]["loss_pct"] is None
-        # retry_score=0, roam_score=100 → (0*0.3 + 100*0.3)/0.6 = 50
+        # retry 50% → retry_score=0, roam_score=100 → (0*0.3 + 100*0.3)/0.6 = 50
         # (loss가 100점이던 기존 방식이면 40이 아닌 다른 값으로 부풀려짐)
         assert result["health"]["score"] == 50
 
@@ -471,8 +471,8 @@ class TestStructuredDiagnosis:
         # 100*0.3 + 0*0.4 + 100*0.3 = 60
         assert result["health"]["score"] == 60
 
-    def test_sta_retry_18pct_is_high_severity(self):
-        """canonical 기준(RETRY_DANGER_PCT=15): retry 18.3%는 이제 high 판정.
+    def test_sta_retry_above_danger_is_high_severity(self):
+        """canonical 기준(RETRY_DANGER_PCT=40): retry 45.2%는 high 판정.
 
         (구버전: structured 'medium', 종합진단 '정상' — 임계값 3벌 상충 회귀 가드)
         """
@@ -487,7 +487,7 @@ class TestStructuredDiagnosis:
             "ping": {"stats": {"loss_pct": 0}, "losses": []},
             "roaming": {"sequences": []},
             "signal": {"stas": {"STA1(0002)": {"mac": STA1, "rssi_avg": -50}}},
-            "device_stats": {"STA1(0002)": {"retry_pct": 18.3}},
+            "device_stats": {"STA1(0002)": {"retry_pct": 45.2}},
             "delay_zones": {"delay_zones": []},
             "anomaly_frames": {"anomalies": []},
         }
@@ -498,10 +498,10 @@ class TestStructuredDiagnosis:
         ]
         assert len(retry_issues) == 1
         assert retry_issues[0]["severity"] == "high"
-        assert "15% 초과" in retry_issues[0]["msg"]
+        assert "40% 초과" in retry_issues[0]["msg"]
 
     def test_sta_retry_warn_band_is_medium_severity(self):
-        """retry 10%(5~15% 주의 구간)는 medium 판정."""
+        """retry 30%(20~40% 주의 구간)는 medium 판정."""
         frames = [
             make_frame(number=i + 1, epoch=2000.0 + i * 0.01, ta=STA1, ra=AP1,
                        subtype="40", retry=True)
@@ -513,7 +513,7 @@ class TestStructuredDiagnosis:
             "ping": {"stats": {"loss_pct": 0}, "losses": []},
             "signal": {"stas": {"STA1(0002)": {"mac": STA1, "rssi_avg": -50}}},
             "roaming": {"sequences": []},
-            "device_stats": {"STA1(0002)": {"retry_pct": 10}},
+            "device_stats": {"STA1(0002)": {"retry_pct": 30}},
             "delay_zones": {"delay_zones": []},
             "anomaly_frames": {"anomalies": []},
         }
@@ -746,7 +746,7 @@ class TestStructuredDiagnosis:
                 "STA1(0002)": {
                     "retry_pct": 5,
                     "mcs_retry_by_phy": {
-                        "HE": {"7": {"total": 40, "retry": 40, "retry_pct": 100.0}},
+                        "HE": {"7": {"total": 40, "retry": 40, "retry_base": 40, "retry_pct": 100.0}},
                     },
                 },
             },
@@ -859,42 +859,42 @@ class TestStructuredDiagnosis:
         }
 
     def test_mcs_hotspot_below_threshold_excluded(self):
-        """P1-A 음성: retry_pct가 max(50, sta_retry*2) 미만이면 미생성(절대 50 arm)."""
+        """P1-A 음성: retry_pct가 max(50, sta_retry+20) 미만이면 미생성(절대 50 arm)."""
         frames = [
             make_frame(number=i + 1, epoch=2000.0 + i * 0.01, ta=STA1, ra=AP1,
                        subtype="40", retry=(i < 18), mcs="7", mcs_phy="HE")
             for i in range(40)
         ]
         index = FrameIndex(frames, SAMPLE_ROLES)
-        # sta_retry=5 → threshold=max(50,10)=50; bucket 45% < 50 → 제외
-        s = self._mcs_structured(5, {"HE": {"7": {"total": 40, "retry": 18, "retry_pct": 45.0}}})
+        # sta_retry=5 → threshold=max(50,25)=50; bucket 45% < 50 → 제외
+        s = self._mcs_structured(5, {"HE": {"7": {"total": 40, "retry": 18, "retry_base": 40, "retry_pct": 45.0}}})
         result = _structured_diagnosis(s, frames, index)
         stypes = [i.get("signal_type") for i in result["sta_diags"][0]["issues"]]
         assert "mcs_hotspot" not in stypes
 
     def test_mcs_hotspot_sta_retry_arm_excluded(self):
-        """P1-A 음성: 높은 sta_retry면 threshold=sta_retry*2가 적용된다."""
+        """P1-A 음성: 높은 sta_retry면 threshold=sta_retry+20이 적용된다."""
         frames = [
             make_frame(number=i + 1, epoch=2000.0 + i * 0.01, ta=STA1, ra=AP1,
                        subtype="40", retry=True, mcs="7", mcs_phy="HE")
             for i in range(40)
         ]
         index = FrameIndex(frames, SAMPLE_ROLES)
-        # sta_retry=30 → threshold=max(50,60)=60; bucket 55% < 60 → 제외
-        s = self._mcs_structured(30, {"HE": {"7": {"total": 40, "retry": 22, "retry_pct": 55.0}}})
+        # sta_retry=40 → threshold=max(50,60)=60; bucket 55% < 60 → 제외
+        s = self._mcs_structured(40, {"HE": {"7": {"total": 40, "retry": 22, "retry_base": 40, "retry_pct": 55.0}}})
         result = _structured_diagnosis(s, frames, index)
         stypes = [i.get("signal_type") for i in result["sta_diags"][0]["issues"]]
         assert "mcs_hotspot" not in stypes
 
     def test_mcs_hotspot_low_sample_excluded(self):
-        """P1-A 음성: total<30이면 retry_pct=100이어도 통계적으로 무의미 → 미생성."""
+        """P1-A 음성: 데이터 프레임이 30개 미만이면 retry_pct=100이어도 무의미 → 미생성."""
         frames = [
             make_frame(number=i + 1, epoch=2000.0 + i * 0.01, ta=STA1, ra=AP1,
                        subtype="40", retry=True, mcs="7", mcs_phy="HE")
             for i in range(5)
         ]
         index = FrameIndex(frames, SAMPLE_ROLES)
-        s = self._mcs_structured(5, {"HE": {"7": {"total": 5, "retry": 5, "retry_pct": 100.0}}})
+        s = self._mcs_structured(5, {"HE": {"7": {"total": 40, "retry": 5, "retry_base": 5, "retry_pct": 100.0}}})
         result = _structured_diagnosis(s, frames, index)
         stypes = [i.get("signal_type") for i in result["sta_diags"][0]["issues"]]
         assert "mcs_hotspot" not in stypes
@@ -909,8 +909,8 @@ class TestStructuredDiagnosis:
         )
         index = FrameIndex(frames, SAMPLE_ROLES)
         s = self._mcs_structured(5, {"HE": {
-            "7": {"total": 40, "retry": 40, "retry_pct": 100.0},
-            "3": {"total": 40, "retry": 28, "retry_pct": 70.0},
+            "7": {"total": 40, "retry": 40, "retry_base": 40, "retry_pct": 100.0},
+            "3": {"total": 40, "retry": 28, "retry_base": 40, "retry_pct": 70.0},
         }})
         result = _structured_diagnosis(s, frames, index)
         hot = [i for i in result["sta_diags"][0]["issues"]

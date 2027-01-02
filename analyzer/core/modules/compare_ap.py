@@ -1,8 +1,9 @@
 """12. AP 간 로밍 성능 비교 + 프레임 분포 분석"""
 from collections import Counter
 from typing import List, Dict
-from ..models import Frame, AnalysisSection, SUBTYPE_NAMES
+from ..models import Frame, AnalysisSection, SUBTYPE_NAMES, count_retries, retry_rate
 from ..detector import mac_name
+from ..thresholds import RETRY_WARN_PCT
 
 BROADCAST = "ff:ff:ff:ff:ff:ff"
 
@@ -25,7 +26,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         name = mac_name(ap, roles)
         all_f = [f for f in frames if f.ta == ap or f.ra == ap]
         total = len(all_f)
-        retries = sum(1 for f in all_f if f.retry)
+        retries, retry_base = count_retries(all_f)
         rssis = [f.rssi_first for f in all_f if f.rssi_first is not None]
         roaming_to = sum(1 for f in frames
                          if f.subtype in ("0", "2") and f.ra == ap)
@@ -34,7 +35,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
             "name": name,
             "total": total,
             "retry": retries,
-            "retry_pct": retries * 100.0 / total if total else 0,
+            "retry_pct": retry_rate(retries, retry_base),
             "rssi_avg": sum(rssis) / len(rssis) if rssis else None,
             "rssi_min": min(rssis) if rssis else None,
             "roaming_to": roaming_to,
@@ -55,7 +56,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     best = min(ap_stats.values(), key=lambda s: s["retry_pct"])
     worst = max(ap_stats.values(), key=lambda s: s["retry_pct"])
     diff = worst["retry_pct"] - best["retry_pct"]
-    if diff > 10:
+    if diff > RETRY_WARN_PCT:
         lines.append(f"!! {worst['name']}의 retry rate({worst['retry_pct']:.1f}%)가 "
                      f"{best['name']}({best['retry_pct']:.1f}%)보다 현저히 높음")
     else:

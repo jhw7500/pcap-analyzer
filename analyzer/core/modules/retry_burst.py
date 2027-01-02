@@ -5,6 +5,9 @@ from ..models import Frame, AnalysisSection
 
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines = []
+    # ACK·Beacon이 사이에 저장돼 있어도 같은 연속으로 센다. 방송 ARP도 뒤따르는
+    # 제어 트래픽이므로 방송 데이터는 남긴다.
+    frames = [f for f in frames if f.is_data_type]
     lines.append("연속 3+개 retry burst 후 첫 non-retry 제어 프레임까지 시간:")
     lines.append("")
 
@@ -12,19 +15,22 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     retry_count = 0
     burst_start_epoch = 0.0
     burst_end_epoch = 0.0
+    burst_end = 0
     burst_start_fnum = 0
 
     for i, f in enumerate(frames):
+        if not f.is_unicast_data:
+            continue
         if f.retry:
             if retry_count == 0:
                 burst_start_epoch = f.epoch
                 burst_start_fnum = f.number
             retry_count += 1
             burst_end_epoch = f.epoch
+            burst_end = i
         else:
             if retry_count >= 3:
-                for j in range(i, min(i + 50, len(frames))):
-                    ff = frames[j]
+                for ff in frames[burst_end + 1:burst_end + 51]:
                     if ff.retry:
                         continue
                     if ff.is_control_traffic:

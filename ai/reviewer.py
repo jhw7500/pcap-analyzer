@@ -5,8 +5,6 @@ from analyzer.core.thresholds import (
     LOSS_WARN_PCT,
     MCS_DANGER,
     MCS_WARN,
-    RETRY_DANGER_PCT,
-    RETRY_WARN_PCT,
     ROAM_GAP_DANGER_MS,
     ROAM_GAP_WARN_MS,
     STA_ROAM_SLOW_MS,
@@ -14,6 +12,8 @@ from analyzer.core.thresholds import (
     RSSI_WARN_DBM,
     RTT_DANGER_MS,
     RTT_WARN_MS,
+    RETRY_POLICY,
+    retry_limits,
 )
 from analyzer.core.modules.roaming import STA_SLOW_POLICY
 from .provider import call_ai
@@ -26,8 +26,9 @@ _SYSTEM_PROMPT_HEAD = (
     "차량 환경 특성: 빈번한 로밍, 다중 AP, RSSI 급변, 레거시/HE 모드 혼재, "
     "OBE/RSU(C-V2X/WAVE) 간섭, 펌웨어/드라이버 호환성 이슈가 흔함.\n\n"
     "## 진단 임계값 (자동차 운용 기준)\n"
-    f"- Retry율: ≤{RETRY_WARN_PCT}% 양호 / {RETRY_WARN_PCT}~{RETRY_DANGER_PCT}% 주의"
-    f" / >{RETRY_DANGER_PCT}% 위험\n"
+)
+
+_SYSTEM_PROMPT_ROAM = (
     f"- 로밍 gap_ms: ≤{ROAM_GAP_WARN_MS}ms 양호 / "
     f"{ROAM_GAP_WARN_MS}~{ROAM_GAP_DANGER_MS}ms 주의 / "
     f">{ROAM_GAP_DANGER_MS}ms 위험(전체 소요의 하한)\n"
@@ -62,7 +63,7 @@ _SYSTEM_PROMPT_TAIL = (
 
 
 def build_system_prompt(structured: dict) -> str:
-    """분석 당시 로밍 판정 정책과 일치하는 SYSTEM 프롬프트를 만든다.
+    """분석 당시 재시도율·로밍 판정 정책과 일치하는 SYSTEM 프롬프트를 만든다.
 
     구버전 결과에는 ``slow_policy``가 없고 저장 당시 pcap 전체 소요 100ms만으로
     판정했다. 여기에 신규 STA 150ms 우선 정책을 주입하면 USER 프롬프트와 모순되므로
@@ -84,13 +85,18 @@ def build_system_prompt(structured: dict) -> str:
             f"- 느린 로밍: pcap Auth→4-way 완료 >{ROAM_GAP_DANGER_MS}ms "
             "(구버전 저장 결과 정책; STA 체감값으로 재판정하지 않음)\n"
         )
-    return _SYSTEM_PROMPT_HEAD + slow_rule + _SYSTEM_PROMPT_TAIL
+    warn, danger = retry_limits(structured if isinstance(structured, dict) else None)
+    retry_rule = f"- Retry율: ≤{warn}% 양호 / {warn}~{danger}% 주의 / >{danger}% 위험\n"
+    return (
+        _SYSTEM_PROMPT_HEAD + retry_rule + _SYSTEM_PROMPT_ROAM + slow_rule + _SYSTEM_PROMPT_TAIL
+    )
 
 
 # 외부 import 하위호환과 임계값 기준 테스트용. 신규 분석의 canonical 정책을 나타낸다.
-SYSTEM_PROMPT = build_system_prompt(
-    {"roaming": {"slow_policy": STA_SLOW_POLICY}}
-)
+SYSTEM_PROMPT = build_system_prompt({
+    "overview": {"retry_policy": RETRY_POLICY},
+    "roaming": {"slow_policy": STA_SLOW_POLICY},
+})
 
 
 async def run_review(structured: dict) -> dict:

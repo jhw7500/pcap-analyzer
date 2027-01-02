@@ -54,18 +54,23 @@
 
     /* ── Overview KPI ── */
     const ov = DATA.overview || {};
+    const retryRate = RetryRate.create(DATA);
+    document.querySelectorAll('[data-retry-basis]').forEach(el => {
+        el.textContent = `Retry율 = ${retryRate.basisText}`;
+    });
     const kpiContainer = document.getElementById('kpi-cards');
     if (kpiContainer && ov.total_frames) {
         const kpis = [
             { label: '총 프레임', value: ov.total_frames.toLocaleString() },
             { label: '캡처 시간', value: ov.duration_sec + 's' },
-            { label: 'Retry', value: ov.retry_pct + '%' },
+            { label: 'Retry', value: ov.retry_pct + '%', note: retryRate.basisText },
             { label: '디바이스', value: (ov.devices || []).length + '대' },
         ];
         kpiContainer.innerHTML = kpis.map(k =>
             `<div class="bg-gray-800 rounded-lg p-4 border border-gray-700">
                 <p class="text-xs text-gray-500">${k.label}</p>
                 <p class="text-2xl font-bold">${k.value}</p>
+                ${k.note ? `<p class="text-xs text-gray-500 mt-1">${k.note}</p>` : ''}
             </div>`
         ).join('');
     }
@@ -124,7 +129,7 @@
             traces.push({ x, y: tl.map(p => p.rssi_avg), name: label(tag), legendgroup: tag,
                           showlegend: false, type: 'scatter', mode: 'lines', line,
                           connectgaps: false, yaxis: 'y2' });
-            traces.push({ x, y: tl.map(p => p.frames ? +(100 * p.retry / p.frames).toFixed(1) : null),
+            traces.push({ x, y: tl.map(p => retryRate.base(p) ? +retryRate.pct(p).toFixed(1) : null),
                           name: label(tag), legendgroup: tag, showlegend: false,
                           type: 'scatter', mode: 'lines', line, connectgaps: false, yaxis: 'y3' });
         });
@@ -668,12 +673,13 @@
 
     // 장치별 Retry율 + RSSI 비교 (그룹 바)
     if (allDevNames.length > 0 && document.getElementById('chart-device-retry-compare')) {
+        const RETRY_COLORS = { danger: '#ef4444', warn: '#f59e0b', good: '#3b82f6' };
         Plotly.newPlot('chart-device-retry-compare', [
             {
                 name: 'Retry율 (%)', type: 'bar',
                 x: allDevNames,
                 y: allDevNames.map(n => deviceStats[n].retry_pct),
-                marker: { color: allDevNames.map(n => deviceStats[n].retry_pct > 20 ? '#ef4444' : deviceStats[n].retry_pct > 10 ? '#f59e0b' : '#3b82f6') },
+                marker: { color: allDevNames.map(n => RETRY_COLORS[retryRate.level(deviceStats[n].retry_pct)]) },
                 text: allDevNames.map(n => deviceStats[n].retry_pct + '%'),
                 textposition: 'outside',
                 yaxis: 'y',
@@ -745,7 +751,7 @@
                 <div class="grid grid-cols-5 gap-3 text-sm">
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">총 프레임</span><br><span class="font-bold">${s.total_frames.toLocaleString()}</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">TX 프레임</span><br><span class="font-bold">${(s.tx_frames || 0).toLocaleString()}</span></div>
-                    <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">Retry</span><br><span class="font-bold ${s.retry_pct > 15 ? 'text-red-400' : ''}">${s.retry_count.toLocaleString()} (${s.retry_pct}%)</span></div>
+                    <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">Retry</span><br><span class="font-bold ${retryRate.isHigh(s.retry_pct) ? 'text-red-400' : ''}">${s.retry_count.toLocaleString()} (${s.retry_pct}%)</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">RSSI avg</span><br><span class="font-bold">${rssi.avg || '-'} dBm</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">RSSI range</span><br><span class="font-bold">${rssi.min || '-'} ~ ${rssi.max || '-'}</span></div>
                 </div>`;
@@ -808,10 +814,10 @@
                     x: labels,
                     y: cells.map(c => (c ? c.total : 0)),
                     marker: { color: shades[Math.min(parseInt(nss), shades.length) - 1] },
-                    customdata: cells.map(c => (c ? [c.retry_pct, c.retry] : [0, 0])),
+                    customdata: cells.map(c => (c ? retryRate.countText(c) : '')),
                     hovertemplate:
                         `%{x} · ${nss}SS<br>프레임 %{y:,}`
-                        + '<br>retry %{customdata[0]}% (%{customdata[1]:,})<extra></extra>',
+                        + '<br>%{customdata}<extra></extra>',
                 });
             }
             // NSS를 못 읽은 잔여 프레임 — 스택 합이 막대 총합보다 작아지면 사용자가
@@ -842,7 +848,7 @@
         }
         // MCS별 retry% overlay (보조축 y2) — 각 PHY+MCS의 retry_pct를 마커+선으로.
         // 빈도(막대)와 retry%(점)를 함께 봐 "많이 쓴 MCS인데 retry도 높은가"를 판단.
-        // 표본이 적은 MCS(total<MIN_SAMPLE)는 retry%가 통계적으로 불안정하므로(예: 6개
+        // 표본이 적은 MCS(분모<MIN_SAMPLE)는 retry%가 통계적으로 불안정하므로(예: 6개
         // 중 5개=83%는 노이즈) 마커를 작고 흐리게 처리하고 hover에 표본 부족을 표기한다.
         const MIN_SAMPLE = 30;
         const byPhyRetry = s.mcs_retry_by_phy || {};
@@ -853,10 +859,10 @@
             const rmap = byPhyRetry[phy] || {};
             Object.keys(dist).sort((a, b) => parseFloat(a) - parseFloat(b)).forEach(k => {
                 const r = rmap[k] || { total: dist[k], retry: 0, retry_pct: 0 };
-                const weak = r.total < MIN_SAMPLE;
+                const weak = retryRate.base(r) < MIN_SAMPLE;
                 retryX.push(phy === 'Legacy' ? `Legacy ${k}Mbps` : `${phy} MCS${k}`);
                 retryY.push(r.retry_pct);
-                retryText.push(`retry ${r.retry_pct}% (${r.retry.toLocaleString()}/${r.total.toLocaleString()})${weak ? ' ⚠ 표본 부족' : ''}`);
+                retryText.push(`retry ${r.retry_pct}% (${r.retry.toLocaleString()}/${retryRate.base(r).toLocaleString()})${weak ? ' ⚠ 표본 부족' : ''}`);
                 retryColor.push(weak ? 'rgba(239,68,68,0.25)' : '#ef4444');
                 retrySize.push(weak ? 4 : 8);
             });
@@ -958,7 +964,7 @@
             peaksContainer.innerHTML = '';
             const peaks = s.retry_peaks || [];
             if (peaks.length === 0) {
-                peaksContainer.innerHTML = '<p class="text-gray-500 text-xs py-3">Retry 피크 구간 없음 (10% 이상 + 50프레임 이상 bucket 없음)</p>';
+                peaksContainer.innerHTML = '<p class="text-gray-500 text-xs py-3">Retry 피크 구간 없음 (' + retryRate.peakPct + '% 이상 + 50프레임 초과 bucket 없음)</p>';
             } else {
                 peaks.forEach((pk, idx) => {
                     const wrap = document.createElement('div');
@@ -968,7 +974,7 @@
                     head.className = 'text-xs text-gray-400 mb-1';
                     head.textContent = `Peak ${idx + 1}: ${startStr} ~ +${pk.duration}s, ` +
                         `프레임 ${(pk.total || 0).toLocaleString()}, ` +
-                        `retry ${(pk.retry || 0).toLocaleString()} (${pk.retry_pct}%)`;
+                        retryRate.countText(pk);
                     wrap.appendChild(head);
                     const div = document.createElement('div');
                     div.style.height = '180px';
@@ -985,13 +991,14 @@
                             type: 'bar', name: '프레임 수',
                             marker: { color: '#3b82f6' },
                             customdata: subs.map(b => [
-                                b.retry || 0, b.retry_pct || 0, b.tx_total || 0, b.mcs_breakdown || '-',
+                                retryRate.countText(b), b.tx_total || 0, b.mcs_breakdown || '-',
                             ]),
                             hovertemplate:
                                 '<b>%{x|%H:%M:%S}</b><br>' +
-                                '프레임: %{y:,} (retry %{customdata[0]:,} / %{customdata[1]}%)<br>' +
-                                '송신: %{customdata[2]:,}<br>' +
-                                'MCS 분포: %{customdata[3]}' +
+                                '프레임: %{y:,}<br>' +
+                                '%{customdata[0]}<br>' +
+                                '송신: %{customdata[1]:,}<br>' +
+                                'MCS 분포: %{customdata[2]}' +
                                 '<extra></extra>',
                         },
                         {
@@ -1023,8 +1030,7 @@
                 y: buckets.map(b => b.total || 0),
                 type: 'bar', marker: { color: '#3b82f6' },
                 customdata: buckets.map(b => [
-                    b.retry || 0,
-                    b.retry_pct || 0,
+                    retryRate.countText(b),
                     b.tx_total || 0,
                     b.mcs_breakdown || '-',
                     (b.avg_mcs ?? '-'),
@@ -1032,10 +1038,11 @@
                 ]),
                 hovertemplate:
                     '<b>%{x|%H:%M:%S}</b><br>' +
-                    '프레임: <b>%{y:,}</b> (retry %{customdata[0]:,} / %{customdata[1]}%)<br>' +
-                    '송신: %{customdata[2]:,}<br>' +
-                    'MCS 분포: %{customdata[3]}<br>' +
-                    '평균 MCS: %{customdata[4]} / Legacy 비율: %{customdata[5]}%' +
+                    '프레임: <b>%{y:,}</b><br>' +
+                    '%{customdata[0]}<br>' +
+                    '송신: %{customdata[1]:,}<br>' +
+                    'MCS 분포: %{customdata[2]}<br>' +
+                    '평균 MCS: %{customdata[3]} / Legacy 비율: %{customdata[4]}%' +
                     '<extra></extra>',
             }], {
                 ...DARK,
@@ -1056,7 +1063,7 @@
                 marker: { color: '#f59e0b', size: 5 },
                 customdata: buckets.map(b => [
                     b.total || 0,
-                    b.retry || 0,
+                    retryRate.countText(b),
                     b.mcs_breakdown || '-',
                     (b.avg_mcs ?? '-'),
                     (b.legacy_pct ?? 0),
@@ -1065,7 +1072,8 @@
                 hovertemplate:
                     '<b>%{x|%H:%M:%S}</b><br>' +
                     'Retry율: <b>%{y}%</b><br>' +
-                    '프레임: %{customdata[0]:,} (retry %{customdata[1]:,})<br>' +
+                    '%{customdata[1]}<br>' +
+                    '프레임: %{customdata[0]:,}<br>' +
                     '송신: %{customdata[5]:,}<br>' +
                     'MCS 분포: %{customdata[2]}<br>' +
                     '평균 MCS: %{customdata[3]} / Legacy 비율: %{customdata[4]}%' +
@@ -2221,7 +2229,7 @@
             ? ''
             : `<p class="text-xs text-gray-500 ml-24">${lossMetricLabel} ${escapeHtml(lossText)}</p>`;
         barsEl.innerHTML = [
-            scoreBar('Retry', compScores.retry ?? 0, '\u{1F504}') + `<p class="text-xs text-gray-500 ml-24">전체 ${sm.retry_pct || 0}%</p>`,
+            scoreBar('Retry', compScores.retry ?? 0, '\u{1F504}') + `<p class="text-xs text-gray-500 ml-24">전체 ${sm.retry_pct || 0}% · ${retryRate.basisText}</p>`,
             scoreBar(lossMetricLabel, compScores.loss ?? null, '\u{1F4E1}') + lossSub,
             scoreBar('로밍', compScores.roaming ?? 0, '\u{1F6DC}') + `<p class="text-xs text-gray-500 ml-24">총 ${sm.roaming_total || 0}회, 느린 ${sm.roaming_slow || 0}회</p>`,
         ].join('');

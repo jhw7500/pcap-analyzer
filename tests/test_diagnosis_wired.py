@@ -75,7 +75,7 @@ def test_single_retry_without_burst_is_not_anomaly():
 
 
 def test_retry_burst_triggers_high():
-    """창 안 데이터 프레임 중 retry 3건/5건(60%) → 폭주 기준(3건·30%) 충족 → high."""
+    """창 안 데이터 프레임 중 retry 3건/5건(60%) → 폭주 기준(3건·40% 초과) 충족 → high."""
     frames = [
         _ping_anchor(number=1, epoch=1005.0, retry=True),
         make_frame(number=2, epoch=1005.1, subtype="40", retry=True),
@@ -92,9 +92,9 @@ def test_retry_burst_triggers_high():
 
 
 def test_retry_below_pct_threshold_is_not_burst():
-    """건수(3건)는 충족해도 비율이 30% 미만이면 폭주가 아니다 (3/11=27%)."""
+    """건수는 충족해도 재시도율이 위험 경계(40%) 이하면 폭주가 아니다 (4/11=36%)."""
     frames = [make_frame(number=i, epoch=1005.0 + i * 0.01, subtype="40",
-                          retry=(i <= 3),
+                          retry=(i <= 4),
                           ip_src=SENDER_IP if i == 1 else "",
                           ip_dst=TARGET_IP if i == 1 else "",
                           icmp_type="8" if i == 1 else "") for i in range(1, 12)]
