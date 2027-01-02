@@ -15,6 +15,7 @@ from .core.ping_matching import (
     DEFAULT_REPLY_TIMEOUT_SEC,
     PING_MATCH_WINDOW_SEC,
     validate_reply_timeout_sec,
+    flow_stations,
 )
 from .core.timeparse import parse_local_epoch
 from .core.wired_ping import build_ground_truth
@@ -544,6 +545,7 @@ def run_analysis(
                 derived_ip_filter=wired_derived_filter,
                 reply_timeout=ping_timeout_sec,
                 cancel_event=cancel_event,
+                wireless_frames=frames,
             )
             if gt.get("cancelled"):
                 return {"cancelled": True}
@@ -551,6 +553,11 @@ def run_analysis(
                 "name": Path(wired_path).name, "role": "wired",
                 "frame_count": None, "warnings": list(gt.get("warnings", [])),
             }
+            clock = gt.get("clock_offset")
+            if clock:
+                wired_src["applied_offset_ms"] = round(clock["offset_sec"] * 1000, 3)
+                wired_src["offset_method"] = clock["method"]
+                wired_src["offset_pairs"] = clock["pairs"]
             if "error" in gt:
                 wired_src["warnings"].append(gt["error"])
             else:
@@ -610,7 +617,10 @@ def run_analysis(
         return {"cancelled": True}
 
     _progress("지연/이상/신호절벽 분석 중...", 98)
-    structured["delay_zones"] = analyze_delays(structured["ping"], structured["roaming"], structured["per_second"])
+    structured["delay_zones"] = analyze_delays(
+        structured["ping"], structured["roaming"], structured["per_second"],
+        stations_by_flow=flow_stations(frames, roles),
+    )
     structured["anomaly_frames"] = detect_anomalies(structured["overview"])
     structured["signal_cliffs"] = analyze_signal_cliffs(structured["signal"])
 

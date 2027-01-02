@@ -46,6 +46,9 @@ class Frame:
     # (nss_int 참고). HE는 "0x0002" 형태 hex.
     data_rate: str = ""  # Mbps (legacy 송신 식별용)
     icmp_ident: str = ""  # ICMP echo identifier — 같은 src/dst 안의 흐름 구분용
+    # IP 패킷별 프로토콜 번호. A-MSDU면 "6,1"처럼 ip_src/ip_dst와 같은 순서로
+    # 이어진다 — 어느 주소가 ICMP의 것인지 가리는 유일한 근거(split_echoes).
+    ip_proto: str = ""
     reason_code: str = ""  # wlan.fixed.reason_code — Deauth/Disassoc 사유 코드 (디버그 증거용)
     current_ap: str = ""  # wlan.fixed.current_ap — Reassoc Request의 직전 AP (로밍 전 AP)
     channel_freq: str = ""  # radiotap.channel.freq — 채널 주파수 MHz (채널/밴드 판별용)

@@ -1,8 +1,20 @@
 """프레임 사전 인덱싱 — O(N) 한 번으로 모든 분석 모듈이 O(1)~O(log N) 접근 가능"""
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from .detector import BROADCAST
 from .models import Frame
+
+
+def roaming_concerns(frame: Frame, stations: Optional[Set[str]], bssid: str = "") -> bool:
+    """이 로밍·해제 프레임이 stations에게 일어난 일인지. stations가 None이면 가리지 않는다.
+
+    AP가 브로드캐스트로 보낸 해제는 받는 STA가 적혀 있지 않으므로 같은 BSSID일 때만
+    인정한다 — 다른 AP의 해제까지 받아 주면 무관한 손실의 원인으로 둔갑한다.
+    """
+    if stations is None or frame.ta in stations or frame.ra in stations:
+        return True
+    return frame.ra == BROADCAST and bool(bssid) and frame.bssid == bssid
 
 
 class FrameIndex:
@@ -81,18 +93,22 @@ class FrameIndex:
         i_end = bisect_right(epochs, center + after)
         return all_f[i_start:i_center], all_f[i_center:i_end]
 
-    def nearest_roaming(self, epoch: float, max_gap: float = 5.0):
-        """가장 가까운 로밍 프레임을 bisect로 O(log N) 조회."""
+    def nearest_roaming(self, epoch: float, max_gap: float = 5.0,
+                        stations: Optional[Set[str]] = None, bssid: str = ""):
+        """가장 가까운 로밍 프레임을 조회. stations를 주면 그 STA의 로밍만 본다."""
         if not self.roaming_frames:
             return None
         roam_epochs = [f.epoch for f in self.roaming_frames]
         idx = bisect_left(roam_epochs, epoch)
         best = None
         best_gap = max_gap
-        for i in (idx - 1, idx):
-            if 0 <= i < len(self.roaming_frames):
-                gap = abs(self.roaming_frames[i].epoch - epoch)
-                if gap < best_gap:
+        for candidates in (range(idx - 1, -1, -1), range(idx, len(roam_epochs))):
+            for i in candidates:
+                gap = abs(roam_epochs[i] - epoch)
+                if gap >= best_gap:
+                    break
+                if roaming_concerns(self.roaming_frames[i], stations, bssid):
                     best = self.roaming_frames[i]
                     best_gap = gap
+                    break
         return best

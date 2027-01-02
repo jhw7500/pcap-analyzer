@@ -21,6 +21,7 @@ from ..core.ping_matching import (
     find_time_streaks,
     ping_losses as _ping_losses,
     ping_pairs as _ping_pairs,
+    split_echoes,
 )
 from ..core.thresholds import (
     LOSS_DANGER_PCT,
@@ -1197,7 +1198,7 @@ def _sender_sta_macs_by_target(frames, sender, ap_macs=None, targets=None):
     # targets: gt["targets"]는 {대상IP: {...}} — 키만 쓴다. 구버전/오염 값(None,
     # 문자열 등)은 빈 집합으로 정규화해 "대상 제한 없음"으로 떨어뜨린다.
     target_ips = set(targets) if isinstance(targets, (dict, list, set, tuple)) else set()
-    for f in frames:
+    for f in split_echoes(frames):
         if f.is_icmp_request and f.ip_src == sender:
             # echo request(sender → 대상). 송신자가 AP면 다운링크 — 상대는 RA.
             target, peer = f.ip_dst, (f.ra if _frame_is_ap(f.ta, f, ap_macs) else f.ta)
@@ -1396,6 +1397,8 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
     없어 이슈를 만들지 않는다(근거 없는 결론 금지) — 알려진 한계.
     """
     timeout_aware = "reply_timeout_sec" in gt
+    # clock_offset은 시계 맞추기가 생긴 뒤의 결과에만 있다. 없으면 기존 판정을 유지한다.
+    clock_known = (gt.get("clock_offset") or {}).get("method") != "none"
     issue_category = "Ping Timeout/NG" if timeout_aware else "유선 손실"
     issue_head = "유선 Ping Timeout/NG" if timeout_aware else "유선 확정 손실"
     signal_cliffs = signal_cliffs if isinstance(signal_cliffs, dict) else {}
@@ -1429,6 +1432,8 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
             f"STA {', '.join(sorted(sta_macs))}" if mapped
             else "STA 매핑 불가 — 전체 무선 기준"
         )
+        if not clock_known:
+            sta_label += ", 유선·무선 시계 차이 미확인"
         # 매핑 성공 시 그 STA의 cliff만, 실패 시 None(전체 STA)으로 폴백.
         cliff_names = _cliff_sta_names(signal_stas, sta_macs) if mapped else None
         win = {"start_epoch": start - _WIRED_LOSS_WINDOW_SEC,
@@ -1490,7 +1495,8 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
         if reasons:
             # 매핑 실패 시 귀속이 불확실하므로 severity를 medium으로 낮춘다
             # (근거·메시지는 그대로 보존 — 정보 자체는 여전히 유용하다).
-            severity = "high" if mapped else "medium"
+            # 시계를 맞추지 못했을 때도 같다: 2초 창이 엉뚱한 순간을 볼 수 있다.
+            severity = "high" if mapped and clock_known else "medium"
             # refs: 창 안 로밍/retry 프레임(폭주 미달이라도)에, cliff가 있으면
             # cliff 시각 근처 프레임(_cliff_frame_refs)을 더한다 — 각 근거가
             # msg에 적은 사유와 실제로 대응하도록. 끝내 아무것도 못 찾으면

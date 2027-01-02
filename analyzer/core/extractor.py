@@ -60,6 +60,7 @@ TSHARK_FIELDS = [
     "wlan_radio.11ac.nss",        # cols[31] — 802.11ac (VHT)
     "radiotap.he.data_6.nsts",    # cols[32] — 802.11ax (HE). "0x0002" 형태 hex
     "wlan_radio.11be.nsts",       # cols[33] — 802.11be (EHT)
+    "ip.proto",                   # cols[34] — A-MSDU로 묶인 IP 패킷의 순서(ping 주소 판별용)
 ]
 
 
@@ -290,6 +291,7 @@ def parse_tsv_line(line: str) -> Optional[FrameType]:
             channel_freq=cols[28] if len(cols) > 28 else "",
             eapol_msgnr=cols[29] if len(cols) > 29 else "",
             tsf=cols[30] if len(cols) > 30 else "",
+            ip_proto=cols[34] if len(cols) > 34 else "",
         )
     except (ValueError, IndexError):
         return None

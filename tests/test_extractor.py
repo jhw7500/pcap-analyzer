@@ -181,6 +181,15 @@ class TestParseTsvLine:
         assert TSHARK_FIELDS[32] == "radiotap.he.data_6.nsts"
         assert TSHARK_FIELDS[33] == "wlan_radio.11be.nsts"
 
+    def test_ip_proto_column_keeps_packet_order(self):
+        """ip.proto는 맨 뒤에 붙고, 묶인 패킷의 순서를 쉼표 그대로 보존한다."""
+        from analyzer.core.extractor import TSHARK_FIELDS
+        assert TSHARK_FIELDS[34] == "ip.proto"
+        cols = ["1", "1000.0", "ts", "0", "40", "ICMP", "100"] + [""] * 27 + ["6,1"]
+        frame = parse_tsv_line("\t".join(cols))
+        assert frame is not None
+        assert frame.ip_proto == "6,1"
+
     @staticmethod
     def _cols(**idx):
         """34컬럼 TSV 한 줄 — idx로 개별 컬럼만 지정."""

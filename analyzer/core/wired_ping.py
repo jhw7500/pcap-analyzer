@@ -12,12 +12,15 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import exping
+from .merge import MERGE_MIN_TSF_PAIRS, OffsetResult, _median_iqr
+from .models import Frame
 from .ping_matching import (
     PING_MATCH_WINDOW_SEC,
     find_time_streaks,
+    split_echoes,
     validate_reply_timeout_sec,
 )
 from .timeparse import parse_local_epoch as _parse_local_epoch
@@ -30,6 +33,17 @@ MAX_NG_EPOCHS = 1000
 #: capinfos 실행 상한(초) — 이 안에서 0.2초 간격으로 취소를 폴링한다
 _CAPINFOS_TIMEOUT_SEC = 30
 _CAPINFOS_POLL_SEC = 0.2
+
+#: 유선·무선 시차 후보가 이 폭 안에 모여야 같은 시차로 본다. 2시간 캡처에서 두 시계가
+#: 벌어진 폭이 0.07초였다.
+_CLOCK_WINDOW_SEC = 1.0
+#: 공통 ping 중 그 폭 안에 든 비율의 하한. 저장된 결과 26건을 서로 짝지은 실측에서 같은
+#: 시험은 0.63 이상, 다른 시험은 0.34 이하였다(다른 시험도 ident·seq는 겹친다).
+_CLOCK_MIN_SHARE = 0.5
+#: 같은 ping이 한쪽에서 이보다 여러 번 나오면 어느 것끼리 짝인지 알 수 없어 제외한다.
+_CLOCK_MAX_REPEATS = 8
+#: 이 이상 옮겼으면 사용자에게 알린다 — 다른 시험의 파일을 넣었을 때 알아챌 단서다.
+_CLOCK_NOTICE_SEC = 0.5
 
 
 def _rtt_stats(
@@ -368,6 +382,64 @@ def _unverified_unanswered_count(
     )
 
 
+def _echo_epochs(echoes: Iterable[Tuple[Tuple[str, ...], float]]) -> Dict[Tuple, List[float]]:
+    """echo 키별 처음 관측 시각들. 재전송 사본은 버리고, 번호가 한 바퀴 돌아 다시 쓰인
+    것은 따로 남긴다."""
+    seen: Dict[Tuple, List[float]] = {}
+    for key, epoch in sorted(echoes, key=lambda e: e[1]):
+        epochs = seen.setdefault(key, [])
+        if not epochs or epoch - epochs[-1] >= PING_MATCH_WINDOW_SEC:
+            epochs.append(epoch)
+    return seen
+
+
+def estimate_clock_offset(
+    wired: List["exping.IcmpFrame"], wireless: List[Frame]
+) -> OffsetResult:
+    """유선 시각에 더하면 무선 시계가 되는 값. 확신할 수 없으면 method="none".
+
+    두 캡처에 함께 찍힌 같은 echo(종류·주소·ident·seq)의 시각 차를 모은다. 유선 캡처에는
+    비콘이 없어 merge.estimate_offset의 TSF 방식을 쓸 수 없다. 번호가 반복되면 엉뚱한
+    짝의 차이도 섞이므로, 가장 많이 모인 1초 폭만 쓰고 그 중앙값을 낸다.
+    """
+    wired_at = _echo_epochs(
+        ((typ, src, dst, ident, seq), epoch)
+        for epoch, src, dst, typ, ident, seq, _wlan in wired
+    )
+    air_at = _echo_epochs(
+        ((f.icmp_type, f.ip_src, f.ip_dst, f.icmp_ident, f.icmp_seq), f.epoch)
+        for f in split_echoes(wireless)
+    )
+    common = [
+        key for key in wired_at.keys() & air_at.keys()
+        if len(wired_at[key]) <= _CLOCK_MAX_REPEATS and len(air_at[key]) <= _CLOCK_MAX_REPEATS
+    ]
+    diffs = sorted(
+        (air - wire, key) for key in common for wire in wired_at[key] for air in air_at[key]
+    )
+    best: Tuple[int, int] = (0, 0)
+    start = 0
+    for end in range(len(diffs)):
+        while diffs[end][0] - diffs[start][0] > _CLOCK_WINDOW_SEC:
+            start += 1
+        if end + 1 - start > best[1] - best[0]:
+            best = (start, end + 1)
+    cluster = diffs[best[0]:best[1]]
+    agreed = len({key for _diff, key in cluster})
+    if agreed >= MERGE_MIN_TSF_PAIRS and agreed >= len(common) * _CLOCK_MIN_SHARE:
+        offset, spread = _median_iqr([diff for diff, _key in cluster])
+        return OffsetResult(offset, "icmp", agreed, spread)
+    reason = (
+        f"시각 차가 한 값으로 모이지 않음, 공통 ping {len(common):,}건 중 {agreed:,}건"
+        if len(common) >= MERGE_MIN_TSF_PAIRS
+        else f"두 캡처에 함께 찍힌 ping {len(common):,}건"
+    )
+    return OffsetResult(0.0, "none", agreed, 0.0, warnings=[
+        f"유선·무선 시계 차이를 확인하지 못해 그대로 비교함 ({reason}) — "
+        "유선 손실과 무선 로밍·재전송의 시각이 어긋났을 수 있음"
+    ])
+
+
 def build_ground_truth(
     pcap_path: str,
     tshark_path: str = "tshark",
@@ -377,6 +449,7 @@ def build_ground_truth(
     ip_filter: str = "",
     derived_ip_filter: str = "",
     cancel_event: Optional[Any] = None,
+    wireless_frames: Optional[List[Frame]] = None,
 ) -> Dict[str, Any]:
     """유선 pcap → ping ground truth dict. 실패 시 {"error": str, "warnings": [...]}.
 
@@ -423,6 +496,11 @@ def build_ground_truth(
     요청을 안 본다"는 점에서 이미 일치한다(자세한 근거는 _filter_exchanges
     docstring 참조).
 
+    wireless_frames(무선 캡처의 프레임)를 주면 유선 시각을 **추출 직후** 무선 시계로
+    옮긴다. 두 캡처는 다른 PC에서 찍혀 시계가 다르고(실측 1.6초, 184초), 소비자는 유선
+    손실의 앞뒤 2초를 무선 로밍·재전송과 대조한다. 시간 필터와 캡처 끝 판정도 같은
+    시계를 써야 하므로 결과가 아니라 입력을 옮긴다. 결과의 `clock_offset`에 근거를 남긴다.
+
     cancel_event(threading.Event)를 주면 추출 중 취소가 자식 tshark까지 전파되고
     (exping.extract_icmp_frames), 그때는 error가 아니라 {"cancelled": True}를
     반환한다 — 호출부(pipeline)가 전체 분석 취소와 같은 방식으로 처리하도록.
@@ -467,6 +545,17 @@ def build_ground_truth(
     # `error`가 아니라 플래그인 이유: 화면의 GT 카드는 부분 결과라도 보여줄 값이
     # 있고, "판정에 못 쓴다"와 "아예 없다"는 다르다.
     extraction_partial = bool(extract_warnings)
+
+    clock: Optional[OffsetResult] = None
+    if wireless_frames is not None:
+        clock = estimate_clock_offset(frames, wireless_frames)
+        warnings.extend(clock.warnings)
+        if abs(clock.offset_sec) >= _CLOCK_NOTICE_SEC:
+            warnings.append(
+                f"유선 시계를 {clock.offset_sec:+,.2f}초 옮겨 무선에 맞춤 "
+                f"(같은 ping {clock.pairs:,}건 기준)"
+            )
+        frames = [(epoch + clock.offset_sec, *rest) for epoch, *rest in frames]
 
     # ip_filter(사용자)와 derived_ip_filter(mac_filter 유도값)는 독립적인 필터로
     # 순차 AND 적용된다 — 위 build_ground_truth docstring·_cohort_requests
@@ -546,6 +635,8 @@ def build_ground_truth(
                 "손실로 집계 (캡처가 응답보다 먼저 끊긴 경우 손실률이 과대 계상될 수 있음)"
             )
     else:
+        if clock is not None:
+            capture_end += clock.offset_sec  # capinfos는 옮기기 전의 유선 시계로 답한다
         exchanges, dropped = _drop_unreachable_tail(exchanges, capture_end, reply_timeout)
         if dropped:
             warnings.append(
@@ -624,6 +715,11 @@ def build_ground_truth(
         "extraction_partial": extraction_partial,
         "warnings": warnings,
     }
+    if clock is not None:
+        result["clock_offset"] = {
+            "offset_sec": round(clock.offset_sec, 4), "method": clock.method,
+            "pairs": clock.pairs, "spread_sec": round(clock.spread_sec, 4),
+        }
     # 유선 RTT 1차 노출(스펙 2026-08-05-wired-rtt-primary §1): exchanges는
     # 위 손실 집계와 정확히 같은 최종 모집단이다 — 시간창·필터·꼬리 제외가
     # 모두 반영된 뒤의 리스트라 total == len(exchanges)가 항상 성립한다.

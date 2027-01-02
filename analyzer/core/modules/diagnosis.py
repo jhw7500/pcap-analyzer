@@ -5,7 +5,7 @@ from typing import Any, Dict, List
 from collections import Counter, defaultdict
 from ..models import Frame, AnalysisSection
 from ..detector import mac_name
-from ..ping_matching import build_ping_matches
+from ..ping_matching import build_ping_matches, split_echoes
 from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM, retry_severity
 
 VALID_LEVELS = ("INFO", "WARNING")
@@ -200,7 +200,7 @@ def _diagnose_sta(sta_frames: List[Frame], sta: str, matched_set, loss_set):
 
     ping_matched_frames: List[Frame] = []
     ping_lost_frames: List[Frame] = []
-    for f in sta_frames:
+    for f in split_echoes(sta_frames):
         if not f.is_icmp_request or f.retry:
             continue
         seq = f.icmp_seq if f.icmp_seq else str(f.number)

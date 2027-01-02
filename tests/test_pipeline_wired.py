@@ -318,3 +318,51 @@ def test_derived_ip_filter_excludes_special_ip_ranges():
         make_frame(number=3, ta=STA1, ra=AP1, ip_src="0.0.0.0"),
     ]
     assert pipeline._derived_ip_filter(frames, STA1) == "10.0.0.5"
+
+
+def test_delay_zone_ignores_other_stations_roaming(monkeypatch):
+    """지연 구간의 원인은 그 ping의 STA가 한 로밍이어야 한다(파이프라인 배선 확인)."""
+    def run(roamer):
+        def echo(number, epoch, seq, kind):
+            down = kind == "8"
+            return make_frame(
+                number=number, epoch=epoch, icmp_type=kind, icmp_seq=seq, icmp_ident="1",
+                ta=AP1 if down else STA1, ra=STA1 if down else AP1,
+                ip_src="10.0.0.9" if down else "10.0.0.1",
+                ip_dst="10.0.0.1" if down else "10.0.0.9")
+
+        frames = [
+            make_frame(number=1, epoch=990.0, subtype="8", ta=AP1, ra="ff:ff:ff:ff:ff:ff"),
+            # detect_roles는 프레임 5개 미만인 장치를 STA로 보지 않는다
+            *[make_frame(number=20 + i, epoch=991.0 + i / 10, ta=sta, ra=AP1)
+              for i, sta in enumerate([STA1, STA2] * 6)],
+            echo(3, 1000.0, "1", "8"), echo(4, 1000.01, "1", "0"),
+            echo(5, 1005.0, "2", "8"),
+            make_frame(number=6, epoch=1005.2, subtype="11", ta=roamer, ra=AP1),
+            make_frame(number=7, epoch=1005.21, subtype="2", ta=roamer, ra=AP1),
+        ]
+        _patch_common(monkeypatch, dict(GT_OK))
+        monkeypatch.setattr(pipeline, "extract_frames", lambda *a, **kw: frames)
+        zones = pipeline.run_analysis("wireless.pcapng")["structured"]["delay_zones"]
+        return [z["cause"] for z in zones["delay_zones"]]
+
+    assert run(STA1) == ["roaming"]
+    assert run(STA2) == ["unknown"]
+
+
+def test_wireless_frames_reach_the_clock_alignment(monkeypatch):
+    """유선 GT는 무선 프레임으로 시계를 맞추고, 그 결과를 소스 목록에 남긴다."""
+    seen = {}
+    offset = {"offset_sec": 183.98, "method": "icmp", "pairs": 11213, "spread_sec": 0.04}
+
+    def fake(pcap_path, **kwargs):
+        seen.update(kwargs)
+        return dict(GT_OK, clock_offset=offset)
+
+    _patch_common(monkeypatch, dict(GT_OK))
+    monkeypatch.setattr(pipeline, "build_ground_truth", fake)
+    wired = pipeline.run_analysis("a.pcapng", wired_path="w.pcapng")["structured"]["sources"][-1]
+
+    assert [f.number for f in seen["wireless_frames"]] == [1, 2, 3, 4, 5]
+    assert wired["applied_offset_ms"] == 183980.0
+    assert (wired["offset_method"], wired["offset_pairs"]) == ("icmp", 11213)

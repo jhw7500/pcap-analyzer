@@ -6,8 +6,8 @@
 - reply_missing(req는 보였는데 같은 seq의 reply가 캡처 어디에도 없음)은 확정 손실로 센다.
 """
 from analyzer.core.ping_matching import build_ping_matches
-from analyzer.core.ping_matching import ping_losses, ping_pairs
-from tests.conftest import make_frame
+from analyzer.core.ping_matching import ping_losses, ping_pairs, split_echoes
+from tests.conftest import AP1, SAMPLE_ROLES, STA1, make_frame
 
 STA_IP = "10.0.0.1"
 DST_IP = "10.0.0.2"
@@ -215,3 +215,157 @@ class TestStatusVocabularyIsShared:
         assert len(pm.ping_pairs(ping)) == 1
         with patch.object(pm, "MATCHED_STATUS", "renamed"):
             assert pm.ping_pairs(ping) == []
+
+
+OTHER_IP = "10.0.0.3"
+
+
+def _packed(number, epoch, packets, **kw):
+    """한 프레임(A-MSDU)에 묶인 IP 패킷들 — tshark 4.4.9의 쉼표 출력 형태 그대로.
+
+    packets: (src, dst, proto, icmp_type, ident, seq). ICMP가 아니면 뒤 셋은 생략한다.
+    tshark는 IP 필드를 패킷 수만큼, ICMP 필드를 ICMP 패킷 수만큼만 이어 붙인다.
+    """
+    icmp = [p[3:] for p in packets if len(p) > 3]
+    return make_frame(
+        number=number, epoch=epoch,
+        ip_src=",".join(p[0] for p in packets), ip_dst=",".join(p[1] for p in packets),
+        ip_proto=",".join(p[2] for p in packets),
+        icmp_type=",".join(i[0] for i in icmp), icmp_ident=",".join(i[1] for i in icmp),
+        icmp_seq=",".join(i[2] for i in icmp), **kw,
+    )
+
+
+def _echo(seq, *, src=STA_IP, dst=DST_IP, kind="8"):
+    return (src, dst, "1", kind, IDENT, str(seq))
+
+
+def _tcp(src=STA_IP, dst=DST_IP):
+    return (src, dst, "6")
+
+
+class TestAggregatedEchoes:
+    """A-MSDU로 묶인 ping — 한 프레임에 IP 패킷이 여럿이면 tshark가 쉼표로 잇는다."""
+
+    def test_echo_packed_with_tcp_stays_in_its_flow(self):
+        """TCP와 묶인 요청이 별도 흐름이 되면, 그 흐름의 번호 빈칸이 가짜 손실이 된다."""
+        frames = []
+        for seq in range(1, 10):
+            t = 1000.0 + seq
+            if seq % 4 == 1:  # 1, 5, 9번 요청만 TCP와 묶인다
+                frames.append(_packed(seq * 10, t, [_echo(seq), _tcp()]))
+            else:
+                frames.append(_req(seq, t, seq * 10))
+            frames.append(_reply(seq, t + 0.01, seq * 10 + 1))
+        result = build_ping_matches(frames, {})
+
+        assert result["losses"] == []
+        assert len(result["pairs"]) == 9
+        assert result["stats"]["capture_mode"] == "bidirectional"
+
+    def test_two_echoes_in_one_frame_are_both_counted(self):
+        frames = [
+            _req(1, 1000.0, 1),
+            _packed(2, 1001.0, [_echo(2), _echo(3)]),
+            _req(4, 1002.0, 3),
+        ]
+        stats = build_ping_matches(frames, {})["stats"]
+
+        assert stats["req_total_raw"] == 4
+        assert stats["seq_gap_losses"] == 0
+
+    def test_address_follows_packet_order_not_first_value(self):
+        """다른 장치의 TCP가 앞에 묶이면 첫 주소는 ping의 주소가 아니다."""
+        frame = _packed(1, 1000.0, [_tcp(src=OTHER_IP), _echo(7)])
+        [echo] = split_echoes([frame])
+
+        assert (echo.ip_src, echo.ip_dst, echo.icmp_seq) == (STA_IP, DST_IP, "7")
+        assert echo.number == 1
+        assert frame.ip_src == f"{OTHER_IP},{STA_IP}"  # 원본은 그대로 둔다
+
+    def test_request_and_reply_in_one_frame_are_separated(self):
+        frame = _packed(1, 1000.0, [_echo(9), _echo(3, src=OTHER_IP, kind="0")])
+        request, reply = split_echoes([frame])
+
+        assert request.is_icmp_request and request.icmp_seq == "9"
+        assert reply.is_icmp_reply and (reply.ip_src, reply.icmp_seq) == (OTHER_IP, "3")
+
+    def test_ping_quoted_in_icmp_error_is_not_a_new_ping(self):
+        """Destination Unreachable은 원래 ping을 안에 싣는다(tshark 출력 "3,8")."""
+        error = make_frame(
+            number=1, epoch=1000.0, ip_src=f"{OTHER_IP},{STA_IP}",
+            ip_dst=f"{STA_IP},{DST_IP}", ip_proto="1,1",
+            icmp_type="3,8", icmp_ident=IDENT, icmp_seq="5",
+        )
+        assert list(split_echoes([error])) == []
+
+    def test_unknown_owner_is_skipped_instead_of_guessed(self):
+        """주소가 여럿인데 패킷 순서를 모르면 어느 장치의 ping인지 지어내지 않는다."""
+        frame = make_frame(
+            number=1, epoch=1000.0, ip_src=f"{OTHER_IP},{STA_IP}",
+            ip_dst=f"{DST_IP},{DST_IP}", ip_proto="",
+            icmp_type="8", icmp_ident=IDENT, icmp_seq="5",
+        )
+        assert list(split_echoes([frame])) == []
+
+    def test_same_address_needs_no_packet_order(self):
+        frame = make_frame(
+            number=1, epoch=1000.0, ip_src=f"{STA_IP},{STA_IP}",
+            ip_dst=f"{DST_IP},{DST_IP}", ip_proto="",
+            icmp_type="8", icmp_ident=IDENT, icmp_seq="5",
+        )
+        [echo] = split_echoes([frame])
+        assert (echo.ip_src, echo.ip_dst) == (STA_IP, DST_IP)
+
+    def test_plain_frames_pass_through_as_the_same_object(self):
+        request, other = _req(1, 1000.0, 1), make_frame(number=2, epoch=1000.1)
+        assert [id(e) for e in split_echoes([request, other])] == [id(request)]
+
+    def test_ping_loss_rows_name_one_device(self):
+        """손실 표와 장치별 구간은 쉼표로 이어진 주소가 아니라 그 ping의 주소를 쓴다."""
+        from analyzer.core.modules import ping_loss
+
+        frames = [
+            _req(1, 1000.0, 1), _reply(1, 1000.01, 2),
+            _packed(3, 1001.0, [_tcp(src=OTHER_IP), _echo(2), _echo(3)]),
+            _req(4, 1002.0, 4), _reply(4, 1002.01, 5),
+        ]
+        losses = ping_loss._find_losses(frames, {})
+
+        assert [(f.ip_src, f.icmp_seq) for f in losses] == [(STA_IP, "2"), (STA_IP, "3")]
+
+    def test_sta_diagnosis_counts_packed_losses(self):
+        from analyzer.core.modules import diagnosis
+
+        frames = [_req(1, 1000.0, 1), _reply(1, 1000.01, 2),
+                  _packed(3, 1001.0, [_echo(2), _echo(3)])]
+        outcome = diagnosis._ping_outcome_sets(frames, SAMPLE_ROLES)
+        diags, *_ = diagnosis._diagnose_sta(frames, STA1, *outcome)
+
+        assert any("Ping Loss 2/3" in d.message for d in diags), [d.message for d in diags]
+
+    def test_wired_target_maps_to_sta_through_packed_ping(self):
+        from analyzer.web.structured import _sender_sta_macs_by_target
+
+        frames = [_packed(1, 1000.0, [_tcp(src=OTHER_IP), _echo(1)], ta=AP1, ra=STA1)]
+        mapping = _sender_sta_macs_by_target(frames, STA_IP, {AP1}, {DST_IP: {}})
+        assert mapping == {DST_IP: {STA1}}
+
+
+class TestGapLossTime:
+    """한 방향만 잡힌 흐름의 번호 빈칸 — 언제 잃었는지는 앞뒤 관측 사이에서 추정한다."""
+
+    def test_missing_pings_are_spread_over_the_outage(self):
+        """전부 끊기기 직전 시각에 몰아 두면 끊긴 동안의 로밍과 겹치지 않는다."""
+        frames = [_req(1, 1000.0, 1), _req(2, 1001.0, 2), _req(12, 1011.0, 3)]
+        losses = build_ping_matches(frames, {})["losses"]
+
+        assert [x["seq"] for x in losses] == [str(n) for n in range(3, 12)]
+        assert [round(x["epoch"], 3) for x in losses] == [1000.0 + n - 1 for n in range(3, 12)]
+        assert {x["anchor_num"] for x in losses} == {2}
+
+    def test_out_of_order_numbers_keep_the_previous_observation(self):
+        """번호는 크지만 시각이 앞선 프레임은 구간의 끝이 될 수 없다."""
+        frames = [_req(5, 1000.0, 1), _req(1, 1010.0, 2), _req(2, 1011.0, 3)]
+        losses = build_ping_matches(frames, {})["losses"]
+        assert [(x["seq"], x["epoch"]) for x in losses] == [("3", 1011.0), ("4", 1011.0)]

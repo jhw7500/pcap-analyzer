@@ -259,7 +259,8 @@ def _prefer_new_representative(rep: Frame, candidate: Frame) -> bool:
 #: 발견되면 이 표부터 갱신할 것 — fix report에도 동일 표를 남긴다.
 #:
 #: (a) 복호화 유래 + 다운스트림 소비 → 병합 대상.
-#:   ip_src/ip_dst          — ping_matching.build_ping_matches의 IP 흐름 매칭
+#:   ip_src/ip_dst/ip_proto — ping_matching.build_ping_matches의 IP 흐름 매칭
+#:                            (ip_proto는 묶인 패킷의 주소 순서 — split_echoes)
 #:   icmp_type/icmp_seq/icmp_ident — build_ping_matches의 ICMP 요청/응답 짝짓기
 #:   arp_opcode             — Frame.is_arp, control_traffic.py·evidence.py ARP 판정
 #:   tcp_len/tcp_flags       — Frame.is_pure_tcp_ack(제어 트래픽 판정)
@@ -300,7 +301,7 @@ def _prefer_new_representative(rep: Frame, candidate: Frame) -> bool:
 #:   length       — frame.len, 물리 프레임 길이(항상 관측됨, 결손 없음)
 #:   source       — 캡처 출처 태그 자체(그룹 정체성) — 병합 대상이면 안 됨
 _MERGEABLE_DECODED_FIELDS: Tuple[str, ...] = (
-    "ip_src", "ip_dst", "icmp_type", "icmp_seq", "icmp_ident",
+    "ip_src", "ip_dst", "ip_proto", "icmp_type", "icmp_seq", "icmp_ident",
     "arp_opcode", "tcp_len", "tcp_flags", "eapol_msgnr",
     "current_ap", "reason_code",
 )
