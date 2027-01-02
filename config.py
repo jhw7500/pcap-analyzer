@@ -21,13 +21,30 @@ DEFAULT_MAX_UPLOAD_SIZE = 1024 * 1024 * 1024  # 1GB (기본)
 MAX_UPLOAD_SIZE = DEFAULT_MAX_UPLOAD_SIZE  # 하위호환 (직접 참조 자제)
 
 
+def _read_file() -> dict:
+    """설정 파일의 내용. 없으면 빈 dict, 있는데 읽지 못하면 ValueError나 OSError."""
+    if not CONFIG_PATH.exists():
+        return {}
+    data = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))  # 메모장이 붙이는 BOM 허용
+    if not isinstance(data, dict):
+        raise ValueError("설정 파일은 JSON 객체여야 한다")
+    return data
+
+
 def _load_file() -> dict:
-    if CONFIG_PATH.exists():
-        try:
-            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-            pass
-    return {}
+    try:
+        return _read_file()
+    except (ValueError, OSError):
+        return {}
+
+
+def is_file_readable() -> bool:
+    """False면 설정이 비어 보여도 정하지 않은 것이 아니라 읽지 못한 것이다."""
+    try:
+        _read_file()
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 def get(key: str, default: str = "") -> str:
@@ -40,7 +57,7 @@ def get(key: str, default: str = "") -> str:
 
 
 def set_value(key: str, value: str) -> None:
-    data = _load_file()
+    data = _read_file()  # 읽지 못한 파일을 빈 설정으로 덮어쓰지 않는다
     data[key] = value
     CONFIG_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 

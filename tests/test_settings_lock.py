@@ -2,12 +2,15 @@
 
 결과 보기와 업로드는 누구에게나 열려 있는 도구라, AI 키와 프로바이더를 바꾸는 길만 잠근다.
 """
+import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+import config
 from app import app
 from routes import settings
 
@@ -129,6 +132,73 @@ def test_wrong_passwords_are_slowed_down(monkeypatch, config_file):
     monkeypatch.setattr(settings.asyncio, "sleep", sleep)
     assert not _post(config_file, admin_password="x") and waited == [1]
     assert _post(config_file, admin_password="pw") and waited == [1]
+
+
+def test_wrong_passwords_from_others_do_not_delay_the_administrator(monkeypatch, config_file):
+    """한 줄로 세우면 아무나 틀린 비밀번호를 쌓아 관리자의 저장을 늦출 수 있다."""
+    monkeypatch.setenv("PCAP_ADMIN_PASSWORD", "pw")
+    monkeypatch.setattr(settings, "WRONG_PASSWORD_DELAY_SEC", 0.3)
+
+    async def post(client, password):
+        transport = httpx.ASGITransport(app=app, client=client)
+        async with httpx.AsyncClient(transport=transport, base_url=SERVER) as web:
+            return (await web.post("/settings", data={"admin_password": password})).status_code
+
+    async def run():
+        done = []
+
+        async def track(name, client, password):
+            done.append((name, await post(client, password)))
+        guesses = [asyncio.create_task(track(f"guess{i}", REMOTE, "x")) for i in range(3)]
+        await asyncio.sleep(0.05)
+        same = asyncio.create_task(track("same", REMOTE, "pw"))
+        await track("admin", ("192.0.2.9", 50000), "pw")
+        await asyncio.gather(*guesses, same)
+        return done
+
+    done = asyncio.run(run())
+    assert done[0] == ("admin", 303)
+    # 같은 주소에서는 한 번에 하나씩이라 빠르게 넣어 볼 수 없다.
+    assert done[-1] == ("same", 303) and len(settings._password_checks) == 0
+
+
+BROKEN = [b'{"admin_password": "pw", "ai_api_key": "old-key",}', b'["admin_password"]', b"\xff\xfe{}", b""]
+
+
+class TestUnreadableSettingsFile:
+    """읽지 못한 파일을 비밀번호가 없는 것으로 보면 잠금이 풀리고, 저장하면 비밀번호와 키가 지워진다."""
+
+    @pytest.fixture(params=BROKEN, autouse=True)
+    def broken(self, request, config_file):
+        config_file.write_bytes(request.param)
+        return request.param
+
+    @pytest.mark.parametrize("password", [None, "env-pw"])
+    def test_nothing_is_saved_and_the_file_stays(self, monkeypatch, config_file, broken, password):
+        if password:
+            monkeypatch.setenv("PCAP_ADMIN_PASSWORD", password)
+        web = TestClient(app, base_url=SERVER, client=LOCAL)
+        resp = web.post("/settings", data={**FORM, "admin_password": password or ""}, follow_redirects=False)
+        assert resp.status_code == 403 and "설정 파일을 읽을 수 없어" in resp.text
+        assert config_file.read_bytes() == broken
+
+    def test_page_says_so(self):
+        page = _page(LOCAL)
+        assert "설정 파일을 읽을 수 없어" in page and "<fieldset disabled" in page
+
+    def test_no_other_code_overwrites_it(self, config_file, broken):
+        with pytest.raises(ValueError):
+            config.set_value("ai_model", "m2")
+        assert config_file.read_bytes() == broken
+
+
+def test_file_saved_by_notepad_keeps_its_password(config_file):
+    """메모장의 "UTF-8(BOM)"은 파일 앞에 안 보이는 표시를 붙인다."""
+    config_file.write_bytes(b'\xef\xbb\xbf{"admin_password": "pw", "ai_api_key": "old-key"}')
+    web = TestClient(app, base_url=SERVER, client=LOCAL)
+    assert web.post("/settings", data=FORM, follow_redirects=False).status_code == 403
+    assert web.post("/settings", data={**FORM, "admin_password": "pw"}, follow_redirects=False).status_code == 303
+    assert json.loads(config_file.read_text(encoding="utf-8"))["admin_password"] == "pw"
 
 
 def test_viewing_results_stays_open(config_file):

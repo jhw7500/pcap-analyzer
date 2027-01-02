@@ -9,6 +9,7 @@ import ipaddress
 import os
 
 from urllib.parse import urlparse
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -20,7 +21,8 @@ router = APIRouter()
 templates = Jinja2Templates(directory="templates")
 
 WRONG_PASSWORD_DELAY_SEC = 1
-_password_check = asyncio.Lock()
+#: 접속 주소마다 한 줄 — 남이 틀린 비밀번호를 쌓아도 관리자는 기다리지 않는다.
+_password_checks: WeakValueDictionary = WeakValueDictionary()
 
 
 def _is_loopback(host: str) -> bool:
@@ -51,9 +53,11 @@ def _opened_on_server(request: Request) -> bool:
     return origin is None or origin == f"{request.url.scheme}://{host}"
 
 
-async def _password_matches(given: str, expected: str) -> bool:
-    """한 번에 하나씩 확인하고, 틀리면 늦게 답해 빠르게 넣어 보지 못하게 한다."""
-    async with _password_check:
+async def _password_matches(request: Request, given: str, expected: str) -> bool:
+    """주소마다 한 번에 하나씩 확인하고, 틀리면 늦게 답해 빠르게 넣어 보지 못하게 한다."""
+    client = request.client.host if request.client else ""
+    check = _password_checks.setdefault(client, asyncio.Lock())
+    async with check:
         if hmac.compare_digest(given.encode(), expected.encode()):
             return True
         await asyncio.sleep(WRONG_PASSWORD_DELAY_SEC)
@@ -79,6 +83,7 @@ def _safe_next(url: str) -> str:
 def _render(request: Request, next_url: str, error: str = "", typed: dict | None = None):
     cfg = config.get_all()
     needs_password = bool(config.admin_password())
+    readable = config.is_file_readable()
     port = (request.scope.get("server") or ("", ""))[1]
     return templates.TemplateResponse(request, "settings.html", {
         "tshark": config.detect_tshark(),
@@ -89,7 +94,8 @@ def _render(request: Request, next_url: str, error: str = "", typed: dict | None
         "env_max_upload_mb": os.environ.get("PCAP_MAX_UPLOAD_MB", "").strip(),
         "next_url": _safe_next(next_url),
         "needs_password": needs_password,
-        "can_save": needs_password or _opened_on_server(request),
+        "readable": readable,
+        "can_save": readable and (needs_password or _opened_on_server(request)),
         "local_url": f"http://localhost:{port}/settings",
         "error": error,
     }, status_code=403 if error else 200)
@@ -129,9 +135,11 @@ async def save_settings(
         "ui_offline_assets": "true" if ui_offline_assets == "true" else "false",
         "max_upload_mb": max_upload_mb.strip(),
     }
+    if not config.is_file_readable():
+        return _render(request, next, "설정을 저장하지 않았습니다.", values)
     expected = config.admin_password()
     if expected:
-        if not await _password_matches(admin_password, expected):
+        if not await _password_matches(request, admin_password, expected):
             return _render(request, next, "관리자 비밀번호가 맞지 않아 저장하지 않았습니다. "
                                           "API 키를 새로 적었다면 다시 적어 주세요.", values)
     elif not _opened_on_server(request):
