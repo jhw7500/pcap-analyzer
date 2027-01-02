@@ -84,9 +84,9 @@
     <div class="bg-gray-800 rounded-lg p-6 border border-gray-700">
         <h2 class="text-lg font-semibold mb-4">업로드 제한</h2>
         <div>
-            <label class="block text-xs text-gray-500 mb-1">최대 업로드 크기 (MB) — 비우면 기본 200MB</label>
+            <label class="block text-xs text-gray-500 mb-1">최대 업로드 크기 (MB) — 비우면 기본 {{ default_max_upload_mb }}MB</label>
             <input type="number" name="max_upload_mb" value="{{ config.get('max_upload_mb', '') }}"
-                   min="1" step="1" placeholder="200"
+                   min="1" step="1" placeholder="{{ default_max_upload_mb }}"
                    class="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-sm">
             <p class="text-xs text-gray-500 mt-2">
                 현재 적용 중: <span class="text-blue-300 font-mono">{{ current_max_upload_mb }}MB</span>

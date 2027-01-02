@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from statistics import median
 
-from .extractor import hide_wpa_key
+from .extractor import encode_wpa_field, hide_wpa_key
 
 # tshark 가 NTP 타임스탬프를 렌더링하는 형식: "Jul 21, 2026 05:57:35.004315599 UTC"
 _NTP_TS_RE = re.compile(r"^(?P<body>[A-Z][a-z]{2} +\d+, +\d{4} +\d{2}:\d{2}:\d{2})\.(?P<frac>\d+)")
@@ -246,29 +246,6 @@ def parse_ntp_timestamp(raw: str) -> float | None:
     epoch = dt.replace(tzinfo=timezone.utc).timestamp()
     # NTP 미설정 필드는 1900-01-01(=epoch -2208988800) 근처로 렌더링된다.
     return epoch if epoch > 0 else None
-
-
-def encode_wpa_field(value: str) -> str:
-    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 가공한다.
-
-    이 필드는 tshark 가 **퍼센트 디코딩**한 뒤 `passphrase:ssid` 로 쪼갠다. 실측한
-    tshark 동작(4.x):
-
-    - `:` 를 그냥 넣으면 `Only one ':' is allowed …` 로 거부된다 → `%3a` 로 인코딩
-    - `%` 를 그냥 넣으면 디코딩되어 **조용히 다른 키**가 된다 → `%25` 로 인코딩
-      (tshark 도 `use "%25" for a literal "%"` 라고 안내한다)
-    - `"` 는 UAT 파서가 레코드 경계로 읽어 깨진다. `""` 이중화도 실패해서
-      빠져나갈 방법이 없다 → ValueError 로 거부한다
-    - `\\` 와 `,` 는 그대로 통과한다
-
-    순서가 중요하다 — `%` 를 먼저 바꿔야 `%3a` 의 `%` 가 다시 인코딩되지 않는다.
-    """
-    if '"' in value:
-        raise ValueError(
-            'SSID/passphrase 에 " 가 있으면 tshark 에 넘길 수 없다 '
-            "(UAT 파서가 레코드 경계로 읽고, 이중화 이스케이프도 통하지 않는다)"
-        )
-    return value.replace("%", "%25").replace(":", "%3a")
 
 
 def build_ntp_tshark_cmd(

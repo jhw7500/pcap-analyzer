@@ -16,6 +16,7 @@ class ErrorCode(str, Enum):
     NO_FRAMES = "NO_FRAMES"
     INVALID_TIME_FILTER = "INVALID_TIME_FILTER"
     INVALID_PING_TIMEOUT = "INVALID_PING_TIMEOUT"
+    INVALID_WPA_KEY = "INVALID_WPA_KEY"
     CANCELLED = "CANCELLED"
     ANALYSIS_NOT_FOUND = "ANALYSIS_NOT_FOUND"
     ANALYSIS_CORRUPTED = "ANALYSIS_CORRUPTED"
@@ -74,6 +75,10 @@ ERROR_CATALOG: Dict[ErrorCode, Dict[str, str]] = {
     ErrorCode.INVALID_PING_TIMEOUT: {
         "message": "Ping timeout 값이 올바르지 않습니다.",
         "hint": "0초 초과 30초 이하의 숫자를 입력하세요. 기본값은 1초입니다.",
+    },
+    ErrorCode.INVALID_WPA_KEY: {
+        "message": "Wi-Fi 암호나 SSID에 큰따옴표(\")가 있어 복호화할 수 없습니다. 두 칸을 비우면 복호화하지 않고 분석합니다.",
+        "hint": "tshark가 큰따옴표가 든 암호와 SSID를 받지 못합니다.",
     },
     ErrorCode.CANCELLED: {
         "message": "분석이 취소되었습니다.",

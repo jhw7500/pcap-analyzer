@@ -180,6 +180,29 @@ def _filter_unsupported_fields(tshark_path: str) -> tuple:
     return used, dropped, dropped_indices
 
 
+def encode_wpa_field(value: str) -> str:
+    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 가공한다.
+
+    이 필드는 tshark 가 **퍼센트 디코딩**한 뒤 `passphrase:ssid` 로 쪼갠다. 실측한
+    tshark 동작(4.x):
+
+    - `:` 를 그냥 넣으면 `Only one ':' is allowed …` 로 거부된다 → `%3a` 로 인코딩
+    - `%` 를 그냥 넣으면 디코딩되어 **조용히 다른 키**가 된다 → `%25` 로 인코딩
+      (tshark 도 `use "%25" for a literal "%"` 라고 안내한다)
+    - `"` 는 UAT 파서가 레코드 경계로 읽어 깨진다. `""` 이중화도 실패해서
+      빠져나갈 방법이 없다 → ValueError 로 거부한다
+    - `\\` 와 `,` 는 그대로 통과한다
+
+    순서가 중요하다 — `%` 를 먼저 바꿔야 `%3a` 의 `%` 가 다시 인코딩되지 않는다.
+    """
+    if '"' in value:
+        raise ValueError(
+            'SSID/passphrase 에 " 가 있으면 tshark 에 넘길 수 없다 '
+            "(UAT 파서가 레코드 경계로 읽고, 이중화 이스케이프도 통하지 않는다)"
+        )
+    return value.replace("%", "%25").replace(":", "%3a")
+
+
 def build_tshark_cmd(
     pcap_path: str,
     wpa_passphrase: str = "",
@@ -197,7 +220,7 @@ def build_tshark_cmd(
         cmd.extend(["-e", field])
 
     if wpa_passphrase and ssid:
-        wpa_key = f"{wpa_passphrase}:{ssid}"
+        wpa_key = f"{encode_wpa_field(wpa_passphrase)}:{encode_wpa_field(ssid)}"
         cmd.extend(
             [
                 "-o",
