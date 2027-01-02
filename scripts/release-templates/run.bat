@@ -30,6 +30,8 @@ if exist VERSION set /p VERSION=<VERSION
 
 if not defined PCAP_HOST set PCAP_HOST=0.0.0.0
 if not defined PCAP_PORT set PCAP_PORT=8000
+set SCHEME=http
+if defined PCAP_SSL_CERTFILE set SCHEME=https
 
 set "LAN_IP="
 for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /c:"IPv4"') do (
@@ -42,8 +44,8 @@ for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /c:"IPv4"') do (
 echo -----------------------------------------
 echo  pcap-analyzer !VERSION!
 echo  URL:
-echo    http://localhost:!PCAP_PORT!
-if defined LAN_IP echo    http://!LAN_IP!:!PCAP_PORT!  ^(LAN^)
+echo    !SCHEME!://localhost:!PCAP_PORT!
+if defined LAN_IP echo    !SCHEME!://!LAN_IP!:!PCAP_PORT!  ^(LAN^)
 echo  Stop: Ctrl+C
 echo -----------------------------------------
 

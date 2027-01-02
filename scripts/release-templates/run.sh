@@ -28,14 +28,18 @@ VERSION=$(cat VERSION 2>/dev/null || echo "unknown")
 # shellcheck disable=SC2034
 HOST="${PCAP_HOST:-0.0.0.0}"
 PORT="${PCAP_PORT:-8000}"
+SCHEME=http
+if [ -n "${PCAP_SSL_CERTFILE:-}" ]; then
+    SCHEME=https
+fi
 LAN_IP=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
 
 echo "─────────────────────────────────────────"
 echo " pcap-analyzer v${VERSION}"
 echo " 접속 URL:"
-echo "   http://localhost:${PORT}"
+echo "   ${SCHEME}://localhost:${PORT}"
 if [ -n "${LAN_IP}" ]; then
-    echo "   http://${LAN_IP}:${PORT}  (LAN)"
+    echo "   ${SCHEME}://${LAN_IP}:${PORT}  (LAN)"
 fi
 echo " 종료: Ctrl+C"
 echo "─────────────────────────────────────────"

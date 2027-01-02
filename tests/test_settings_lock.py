@@ -86,6 +86,7 @@ class TestWithoutPassword:
         assert "<fieldset disabled" in remote and 'type="submit"' not in remote
         assert "<fieldset disabled" not in local and 'type="submit"' in local
         assert 'name="admin_password"' not in remote + local
+        assert "https://localhost:8443/settings" in _page(base="https://10.0.0.5:8443")
 
 
 class TestWithPassword:

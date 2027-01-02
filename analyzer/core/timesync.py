@@ -20,12 +20,13 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from statistics import median
 
-from .extractor import encode_wpa_field, hide_wpa_key
+from .wpa_key import wpa_key_env, wpa_key_problem
 
 # tshark 가 NTP 타임스탬프를 렌더링하는 형식: "Jul 21, 2026 05:57:35.004315599 UTC"
 _NTP_TS_RE = re.compile(r"^(?P<body>[A-Z][a-z]{2} +\d+, +\d{4} +\d{2}:\d{2}:\d{2})\.(?P<frac>\d+)")
@@ -252,14 +253,13 @@ def build_ntp_tshark_cmd(
     pcap: str | Path,
     *,
     tshark_path: str = "tshark",
-    ssid: str | None = None,
-    passphrase: str | None = None,
+    decrypt: bool = False,
     mode: int = 4,
 ) -> list[str]:
     """NTP 프레임 추출용 tshark 명령을 만든다.
 
-    ssid/passphrase 가 주어지면 WPA 복호화를 켠다. 암호화된 802.11 모니터
-    캡처는 복호화 없이는 NTP 가 한 건도 보이지 않는다.
+    decrypt 는 WPA 복호화를 켠다(키는 인자가 아니라 `wpa_key_env` 의 파일로 간다).
+    암호화된 802.11 모니터 캡처는 복호화 없이는 NTP 가 한 건도 보이지 않는다.
     """
     cmd = [
         str(tshark_path),
@@ -282,13 +282,8 @@ def build_ntp_tshark_cmd(
         "-e",
         "ip.dst",
     ]
-    if ssid and passphrase:
-        cmd += [
-            "-o",
-            "wlan.enable_decryption:TRUE",
-            "-o",
-            f'uat:80211_keys:"wpa-pwd","{encode_wpa_field(passphrase)}:{encode_wpa_field(ssid)}"',
-        ]
+    if decrypt:
+        cmd += ["-o", "wlan.enable_decryption:TRUE"]
     return cmd
 
 
@@ -309,12 +304,15 @@ def extract_ntp_responses(
     그 부분 결과를 쓰되 **반드시 경고를 남긴다**. 조용히 쓰면 캡처가 잘린
     구간을 못 본 채 오프셋을 확정하게 된다.
     """
-    cmd = build_ntp_tshark_cmd(pcap, tshark_path=tshark_path, ssid=ssid, passphrase=passphrase)
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    stderr = hide_wpa_key(proc.stderr, cmd).strip()
+    problem = wpa_key_problem(passphrase or "", ssid or "")
+    decrypt = bool(passphrase and ssid and not problem)
+    cmd = build_ntp_tshark_cmd(pcap, tshark_path=tshark_path, decrypt=decrypt)
+    with wpa_key_env(tshark_path, passphrase, ssid) if decrypt else nullcontext() as env:
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
+    stderr = proc.stderr.strip()
     if proc.returncode != 0 and not proc.stdout:
         raise RuntimeError(f"tshark 실패 ({pcap}): {stderr[:300]}")
-    warnings: list[str] = []
+    warnings: list[str] = [problem] if problem else []
     if proc.returncode != 0:
         # 잘린 pcap 이다. 읽힌 프레임 자체는 정상이고 editcap 도 코드 0 으로 복구하므로
         # 오프셋을 무효화하지는 않는다 — 다만 출력이 원본보다 짧다는 사실은 알려야 한다.

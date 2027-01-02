@@ -8,9 +8,9 @@ import tempfile
 import threading
 import time
 import importlib
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
-from urllib.parse import quote
 
 if TYPE_CHECKING:
     from .models import Frame as FrameType
@@ -21,6 +21,8 @@ try:
     from .models import Frame
 except ImportError:
     Frame = importlib.import_module("models").Frame
+
+from .wpa_key import wpa_key_env, wpa_key_problem
 
 TSHARK_FIELDS = [
     "frame.number",
@@ -181,20 +183,9 @@ def _filter_unsupported_fields(tshark_path: str) -> tuple:
     return used, dropped, dropped_indices
 
 
-def encode_wpa_field(value: str) -> str:
-    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 퍼센트 인코딩한다.
-
-    tshark 는 이 필드를 퍼센트 디코딩한 뒤 `passphrase:ssid` 로 쪼갠다. 그대로 넣으면
-    `:` 와 한글은 오류가 되고, `"` 는 레코드를 끊으며, `%` 와 역슬래시, 맨 앞뒤 공백은
-    오류도 없이 다른 키가 될 수 있다(4.4.9 실측). 영문자·숫자와 `_.-~` 만 남기고 모두 바꾼다.
-    """
-    return quote(value, safe="")
-
-
 def build_tshark_cmd(
     pcap_path: str,
-    wpa_passphrase: str = "",
-    ssid: str = "",
+    decrypt: bool = False,
     time_start: str = "",
     time_end: str = "",
     mac_filter: str = "",
@@ -207,16 +198,8 @@ def build_tshark_cmd(
     for field in field_list:
         cmd.extend(["-e", field])
 
-    if wpa_passphrase and ssid:
-        wpa_key = f"{encode_wpa_field(wpa_passphrase)}:{encode_wpa_field(ssid)}"
-        cmd.extend(
-            [
-                "-o",
-                "wlan.enable_decryption:TRUE",
-                "-o",
-                f'uat:80211_keys:"wpa-pwd","{wpa_key}"',
-            ]
-        )
+    if decrypt:  # 키는 인자가 아니라 wpa_key_env의 파일로 간다
+        cmd.extend(["-o", "wlan.enable_decryption:TRUE"])
 
     filters: List[str] = []
     if time_start:
@@ -328,14 +311,6 @@ def _drop_stray_frames(frames: List[FrameType]) -> List[FrameType]:
     good = sorted(f.epoch for f in frames if f.subtype) or sorted(epochs)
     middle = good[len(good) // 2]
     return [f for f in frames if abs(f.epoch - middle) <= _MAX_CAPTURE_SPAN_SEC]
-
-
-def hide_wpa_key(text: str, cmd: List[str]) -> str:
-    """tshark는 WPA 설정이 틀리면 받은 인자를 그대로 되풀이한다 — 비밀번호를 가린다."""
-    for arg in cmd:
-        if arg.startswith("uat:80211_keys:"):
-            text = text.replace(arg, 'uat:80211_keys:"wpa-pwd","****"')
-    return text
 
 
 def _partial_read_warnings(
@@ -517,10 +492,13 @@ def extract_frames(
             f"[WARN] tshark({resolved_path})에 미지원 필드 자동 제외: {dropped_fields}",
             file=sys.stderr,
         )
+    problem = wpa_key_problem(wpa_passphrase, ssid)
+    if problem and warnings_out is not None:
+        warnings_out.append(problem)
+    decrypt = bool(wpa_passphrase and ssid and not problem)
     cmd = build_tshark_cmd(
         pcap_path,
-        wpa_passphrase,
-        ssid,
+        decrypt,
         time_start,
         time_end,
         mac_filter,
@@ -528,7 +506,19 @@ def extract_frames(
         tshark_path=resolved_path,
         fields=used_fields,
     )
+    with wpa_key_env(resolved_path, wpa_passphrase, ssid) if decrypt else nullcontext() as env:
+        return _read_frames(cmd, env, pcap_path, dropped_indices, cancel_event, progress_cb, warnings_out)
 
+
+def _read_frames(
+    cmd: List[str],
+    env: Optional[Dict[str, str]],
+    pcap_path: str,
+    dropped_indices: List[int],
+    cancel_event: Optional[threading.Event],
+    progress_cb: "Optional[Callable[[int], None]]",
+    warnings_out: Optional[List[str]],
+) -> List[FrameType]:
     # 스트리밍 방식: stdout을 한 줄씩 읽어 메모리 사용량을 최소화한다.
     # stderr는 임시 파일로 캡처 — 실패 시 진짜 원인 surface (PIPE는 large stderr에서 deadlock 위험)
     stderr_file = tempfile.NamedTemporaryFile(
@@ -536,6 +526,7 @@ def extract_frames(
     )
     proc = subprocess.Popen(
         cmd,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=stderr_file,
         text=True,
@@ -650,7 +641,7 @@ def extract_frames(
         try:
             stderr_file.flush()
             stderr_file.seek(0)
-            stderr_content = hide_wpa_key(stderr_file.read(), cmd)
+            stderr_content = stderr_file.read()
         except (OSError, ValueError):
             pass
         print(
@@ -663,7 +654,7 @@ def extract_frames(
                 print(f"  {line}", file=sys.stderr)
         else:
             print("[ERROR] tshark stderr (empty)", file=sys.stderr)
-        print(f"[ERROR] 호출 명령: {hide_wpa_key(' '.join(cmd), cmd)}", file=sys.stderr)
+        print(f"[ERROR] 호출 명령: {' '.join(cmd)}", file=sys.stderr)
 
     _cleanup_stderr_file(stderr_file)
     kept = _drop_stray_frames(frames)

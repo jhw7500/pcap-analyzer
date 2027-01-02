@@ -70,7 +70,7 @@ python3 app.py
 - `admin_password`를 정하면 어느 PC에서든 그 비밀번호를 넣어야 저장된다. 서버 PC에서도 묻는다.
 - `config.local.json`을 읽을 수 없으면(JSON 문법 오류 등) 아무도 저장할 수 없다. 파일을 고치면 풀린다.
 - 앞에 리버스 프록시를 두면 모든 접속이 서버 PC에서 온 것처럼 보일 수 있으므로 반드시 비밀번호를 정한다.
-- HTTP로 쓰면 비밀번호가 암호화되지 않은 채 전송된다. 다른 곳에서 쓰는 비밀번호를 넣지 않는다.
+- HTTP로 쓰면 비밀번호가 암호화되지 않은 채 전송된다. 다른 곳에서 쓰는 비밀번호를 넣지 않거나 [HTTPS](#https)를 켠다.
 
 | 키 | 환경변수 | 설명 |
 |---|---|---|
@@ -82,6 +82,19 @@ python3 app.py
 | `ai_auto_review` | `PCAP_AI_AUTO_REVIEW` | 분석 완료 시 자동 AI 리뷰 |
 | `max_concurrent_analyses` | `PCAP_MAX_CONCURRENT_ANALYSES` | 동시에 돌리는 분석 수 (기본 2). 넘는 분석은 올린 순서대로 기다린다. 설정 페이지에는 없다 |
 | `ui_offline_assets` | `PCAP_UI_OFFLINE_ASSETS` | **기본 `true`**(오프라인) — 로컬 `static/vendor/` 사용. `false`면 CDN(`cdn.tailwindcss.com`·`cdn.plot.ly`) |
+
+### HTTPS
+
+인증서와 키 파일(PEM)을 환경변수로 지정하면 HTTPS로 뜬다. 지정하지 않으면 HTTP로 뜬다.
+
+```bash
+PCAP_SSL_CERTFILE=/경로/cert.pem PCAP_SSL_KEYFILE=/경로/key.pem python app.py
+```
+
+- `https://localhost:8000`으로 연다. HTTP 주소는 더 이상 열리지 않는다.
+- 하나만 지정했거나 파일을 쓸 수 없으면 HTTP로 뜨지 않고 이유를 알리며 끝난다.
+- 암호가 걸린 키는 쓸 수 없다.
+- 사내 인증서가 없을 때 직접 만드는 방법은 [설치 가이드](scripts/release-templates/INSTALL.md#옵션-https로-띄우기)에 있다.
 
 ## 리포트 export
 

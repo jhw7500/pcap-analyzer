@@ -4,6 +4,7 @@ data/analyses/
 config.local.json
 .config.local.json.*.tmp
 .env
+*.pem
 *.pcap
 *.pcapng
 !tests/fixtures/*.pcap

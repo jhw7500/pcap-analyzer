@@ -1,5 +1,6 @@
 """WLAN Pcap Analyzer 로컬 웹 대시보드."""
 import os
+import ssl
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -52,6 +53,27 @@ async def startup():
         print("WARNING: tshark를 찾을 수 없습니다. 환경변수 PCAP_TSHARK_PATH로 경로를 지정하세요.")
 
 
+def _https_options() -> dict:
+    """PCAP_SSL_CERTFILE·PCAP_SSL_KEYFILE을 정했으면 uvicorn에 넘길 값.
+
+    쓸 수 없는 인증서면 서버를 띄우지 않는다 — HTTPS를 켠 줄 알고 암호를 HTTP로
+    보내는 일이 없게.
+    """
+    names = ("PCAP_SSL_CERTFILE", "PCAP_SSL_KEYFILE")
+    cert, key = (os.getenv(name, "").strip() for name in names)
+    if not (cert or key):
+        return {}
+    if not (cert and key):
+        raise SystemExit(f"HTTPS를 켤 수 없습니다: {names[bool(cert)]}도 지정하세요.")
+    try:
+        # 암호가 걸린 키면 터미널에서 묻고 기다리므로 빈 암호를 준다.
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key, password=lambda: "")
+    except OSError as exc:  # ssl.SSLError도 OSError다
+        raise SystemExit(f"HTTPS를 켤 수 없습니다: 인증서 {cert} 또는 키 {key}를 쓸 수 없습니다({exc}). "
+                         "두 파일이 짝이 맞는지, 키에 암호가 걸려 있지 않은지 확인하세요.") from None
+    return {"ssl_certfile": cert, "ssl_keyfile": key}
+
+
 def _run_dev_server():
     """개발/배포 공용 엔트리: env override 지원."""
     uvicorn.run(
@@ -59,6 +81,7 @@ def _run_dev_server():
         host=os.getenv("PCAP_HOST", "0.0.0.0"),
         port=int(os.getenv("PCAP_PORT", "8000")),
         reload=os.getenv("PCAP_DEV_RELOAD", "true").lower() == "true",
+        **_https_options(),
     )
 
 

@@ -8,6 +8,7 @@ from urllib.parse import unquote
 import pytest
 
 from analyzer.core import timesync as ts
+from analyzer.core.wpa_key import encode_wpa_field
 
 KST = timezone(timedelta(hours=9))
 
@@ -202,27 +203,19 @@ def test_parse_ntp_timestamp_rejects_unknown_month():
 
 def test_encode_wpa_field_leaves_nothing_tshark_could_interpret():
     """tshark 는 이 필드를 퍼센트 디코딩한 뒤 passphrase:ssid 로 쪼갠다."""
-    assert ts.encode_wpa_field("plain") == "plain"
-    assert ts.encode_wpa_field("pa:ss") == "pa%3Ass"
-    assert ts.encode_wpa_field("a%3ab") == "a%253ab"  # 리터럴 "%3a" 는 그대로 살아야 한다
+    assert encode_wpa_field("plain") == "plain"
+    assert encode_wpa_field("pa:ss") == "pa%3Ass"
+    assert encode_wpa_field("a%3ab") == "a%253ab"  # 리터럴 "%3a" 는 그대로 살아야 한다
     hard = " " + "".join(map(chr, range(32, 127))) + "한글 "
-    encoded = ts.encode_wpa_field(hard)
+    encoded = encode_wpa_field(hard)
     assert unquote(encoded) == hard
     assert re.fullmatch(r"(%[0-9A-F]{2}|[A-Za-z0-9_.~-])+", encoded)
-
-
-def test_build_ntp_tshark_cmd_encodes_key_material():
-    cmd = ts.build_ntp_tshark_cmd("x.pcap", ssid="my:ssid", passphrase="pa%ss:word")
-    key = next(a for a in cmd if a.startswith("uat:80211_keys"))
-    assert key == 'uat:80211_keys:"wpa-pwd","pa%25ss%3Aword:my%3Assid"'
 
 
 def test_build_ntp_tshark_cmd_decryption_flags():
     plain = ts.build_ntp_tshark_cmd("x.pcap")
     assert "wlan.enable_decryption:TRUE" not in plain
-    enc = ts.build_ntp_tshark_cmd("x.pcap", ssid="S", passphrase="P")
-    assert "wlan.enable_decryption:TRUE" in enc
-    assert 'uat:80211_keys:"wpa-pwd","P:S"' in enc
+    assert "wlan.enable_decryption:TRUE" in ts.build_ntp_tshark_cmd("x.pcap", decrypt=True)
 
 
 # --------------------------------------------------------------------------

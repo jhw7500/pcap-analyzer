@@ -12,6 +12,7 @@ pcap 분석의 핵심 컴포넌트. 데이터 모델 정의, tshark를 통한 �
 |------|-------------|
 | `models.py` | `Frame` 데이터클래스 (25+ 필드, RSSI/MCS/ICMP/로밍 등 프로퍼티), `AnalysisSection` 데이터클래스, 서브타입 상수(`SUBTYPE_NAMES`, `DATA_SUBTYPES` 등) |
 | `extractor.py` | tshark 실행 + TSV 파싱. `build_tshark_cmd(..., tshark_path=...)` / `extract_frames(..., tshark_path=None, cancel_event=None)`. watcher 스레드가 cancel_event 감지 시 tshark 프로세스를 terminate → kill. `detect_tshark_version(path)`로 버전 감지. |
+| `wpa_key.py` | Wi-Fi 암호를 tshark에 넘긴다. `wpa_key_env()`가 임시 설정 폴더의 키 파일로 넘기므로 암호를 실행 인자에 넣지 않는다. |
 | `pcap_magic.py` | pcap/pcapng magic byte 검증 — `has_valid_pcap_magic(head: bytes) -> bool`. 5종 magic (pcap μs/ns × LE/BE + pcapng SHB). 업로드 스트리밍 경로의 첫 청크 검사에 사용. |
 | `indexer.py` | `FrameIndex` 클래스 — O(N) 한 번 구축, 이후 O(1)~O(log N) 접근. STA/AP/TA/RA별 인덱스, bisect 기반 시간 윈도우 조회. |
 | `detector.py` | AP/STA MAC 역할 자동 감지. Beacon/ProbeResp 송신자를 AP로, Data 프레임 통신 대상을 STA로 판별. `mac_name()` 유틸리티. |
