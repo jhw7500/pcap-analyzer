@@ -10,6 +10,7 @@ import time
 import importlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from .models import Frame as FrameType
@@ -181,26 +182,13 @@ def _filter_unsupported_fields(tshark_path: str) -> tuple:
 
 
 def encode_wpa_field(value: str) -> str:
-    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 가공한다.
+    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 퍼센트 인코딩한다.
 
-    이 필드는 tshark 가 **퍼센트 디코딩**한 뒤 `passphrase:ssid` 로 쪼갠다. 실측한
-    tshark 동작(4.x):
-
-    - `:` 를 그냥 넣으면 `Only one ':' is allowed …` 로 거부된다 → `%3a` 로 인코딩
-    - `%` 를 그냥 넣으면 디코딩되어 **조용히 다른 키**가 된다 → `%25` 로 인코딩
-      (tshark 도 `use "%25" for a literal "%"` 라고 안내한다)
-    - `"` 는 UAT 파서가 레코드 경계로 읽어 깨진다. `""` 이중화도 실패해서
-      빠져나갈 방법이 없다 → ValueError 로 거부한다
-    - `\\` 와 `,` 는 그대로 통과한다
-
-    순서가 중요하다 — `%` 를 먼저 바꿔야 `%3a` 의 `%` 가 다시 인코딩되지 않는다.
+    tshark 는 이 필드를 퍼센트 디코딩한 뒤 `passphrase:ssid` 로 쪼갠다. 그대로 넣으면
+    `:` 와 한글은 오류가 되고, `"` 는 레코드를 끊으며, `%` 와 역슬래시, 맨 앞뒤 공백은
+    오류도 없이 다른 키가 될 수 있다(4.4.9 실측). 영문자·숫자와 `_.-~` 만 남기고 모두 바꾼다.
     """
-    if '"' in value:
-        raise ValueError(
-            'SSID/passphrase 에 " 가 있으면 tshark 에 넘길 수 없다 '
-            "(UAT 파서가 레코드 경계로 읽고, 이중화 이스케이프도 통하지 않는다)"
-        )
-    return value.replace("%", "%25").replace(":", "%3a")
+    return quote(value, safe="")
 
 
 def build_tshark_cmd(

@@ -1,7 +1,9 @@
 """analyzer.core.timesync 단위 테스트."""
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 import pytest
 
@@ -198,28 +200,21 @@ def test_parse_ntp_timestamp_rejects_unknown_month():
 # --------------------------------------------------------------------------
 
 
-def test_encode_wpa_field_percent_encodes_colon_and_percent():
-    """tshark 는 이 필드를 퍼센트 디코딩한 뒤 passphrase:ssid 로 쪼갠다.
-
-    `%` 를 먼저 바꿔야 `%3a` 의 `%` 가 다시 인코딩되지 않는다.
-    """
+def test_encode_wpa_field_leaves_nothing_tshark_could_interpret():
+    """tshark 는 이 필드를 퍼센트 디코딩한 뒤 passphrase:ssid 로 쪼갠다."""
     assert ts.encode_wpa_field("plain") == "plain"
-    assert ts.encode_wpa_field("pa:ss") == "pa%3ass"
-    assert ts.encode_wpa_field("100%") == "100%25"
+    assert ts.encode_wpa_field("pa:ss") == "pa%3Ass"
     assert ts.encode_wpa_field("a%3ab") == "a%253ab"  # 리터럴 "%3a" 는 그대로 살아야 한다
-    assert ts.encode_wpa_field("back\\slash,comma") == "back\\slash,comma"  # 통과 문자
-
-
-def test_encode_wpa_field_rejects_double_quote():
-    """UAT 파서가 레코드 경계로 읽는다. 이중화 이스케이프도 실측에서 실패했다."""
-    with pytest.raises(ValueError, match='"'):
-        ts.encode_wpa_field('pass"word')
+    hard = " " + "".join(map(chr, range(32, 127))) + "한글 "
+    encoded = ts.encode_wpa_field(hard)
+    assert unquote(encoded) == hard
+    assert re.fullmatch(r"(%[0-9A-F]{2}|[A-Za-z0-9_.~-])+", encoded)
 
 
 def test_build_ntp_tshark_cmd_encodes_key_material():
     cmd = ts.build_ntp_tshark_cmd("x.pcap", ssid="my:ssid", passphrase="pa%ss:word")
     key = next(a for a in cmd if a.startswith("uat:80211_keys"))
-    assert key == 'uat:80211_keys:"wpa-pwd","pa%25ss%3aword:my%3assid"'
+    assert key == 'uat:80211_keys:"wpa-pwd","pa%25ss%3Aword:my%3Assid"'
 
 
 def test_build_ntp_tshark_cmd_decryption_flags():

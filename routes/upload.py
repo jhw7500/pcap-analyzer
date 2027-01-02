@@ -17,7 +17,6 @@ from fastapi.templating import Jinja2Templates
 import config
 from analyzer.core.pcap_magic import has_valid_pcap_magic
 from analyzer.core.ping_matching import validate_reply_timeout_sec
-from analyzer.core.extractor import encode_wpa_field
 from analyzer.errors import ErrorCode, error_payload
 from analyzer.core.split_merge import merge_split_captures, merged_display_name
 from analyzer.core.station_log import STATION_LOG_FILES
@@ -531,13 +530,6 @@ async def upload_pcap(
         return JSONResponse(
             error_payload(ErrorCode.INDEPENDENT_VALIDATION_FILTERED), status_code=400
         )
-
-    if ssid and passphrase:
-        try:
-            encode_wpa_field(ssid)
-            encode_wpa_field(passphrase)
-        except ValueError:
-            return JSONResponse(error_payload(ErrorCode.INVALID_WPA_KEY), status_code=400)
 
     # 브라우저는 미선택 file input도 빈 filename 파트로 보낸다 — filename으로 판별
     valid_wireless_files = [wf for wf in wireless_files if wf is not None and (wf.filename or "")]

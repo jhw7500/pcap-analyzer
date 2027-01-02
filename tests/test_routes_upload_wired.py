@@ -85,24 +85,6 @@ def test_ping_timeout_default_and_custom_reach_pipeline(mock_run, _tshark, tmp_p
 
 
 @patch("routes.upload.config.detect_tshark", return_value="tshark")
-@patch("routes.upload.run_analysis")
-def test_wpa_key_tshark_cannot_take_is_rejected_before_upload(mock_run, _tshark, tmp_path, monkeypatch):
-    """큰따옴표는 tshark에 넘길 방법이 없다 — 분석하다 멈추지 않고 이유를 먼저 알린다."""
-    import config
-    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    mock_run.side_effect = _ok_result
-    files = {"file": ("w.pcapng", PCAP_MAGIC, "application/octet-stream")}
-    for key in ({"ssid": "net", "passphrase": 'se"cret99'}, {"ssid": 'se"cret99', "passphrase": "plainpass"}):
-        resp = client.post("/api/upload", data=key, files=files)
-        assert resp.status_code == 400 and resp.json()["code"] == "INVALID_WPA_KEY"
-        assert "cret99" not in resp.text
-    mock_run.assert_not_called()
-    # 둘 중 하나가 비면 복호화하지 않으므로 막을 이유가 없다.
-    for key in ({"passphrase": 'se"cret99'}, {"ssid": "a:b", "passphrase": "100%:x"}):
-        assert client.post("/api/upload", data=key, files=files).status_code == 200
-
-
-@patch("routes.upload.config.detect_tshark", return_value="tshark")
 def test_invalid_ping_timeout_is_rejected_before_upload(_tshark):
     resp = client.post("/api/upload", data={"ping_timeout_sec": "0"}, files={
         "file": ("w.pcapng", PCAP_MAGIC, "application/octet-stream"),

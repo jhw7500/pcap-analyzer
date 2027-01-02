@@ -260,15 +260,6 @@ def main() -> int:
               f"{'  (WPA 복호화 켜짐)' if opts['ssid'] and opts['psk'] else ''}")
         print()
 
-    # 키 자재는 측정 전에 한 번 검증한다 — pcap 마다 같은 예외로 죽는 것을 막는다.
-    if opts["ssid"] and opts["psk"]:
-        try:
-            timesync.encode_wpa_field(opts["ssid"])
-            timesync.encode_wpa_field(opts["psk"])
-        except ValueError as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 2
-
     results = []
     for pcap in pcaps:
         if not args.quiet:
