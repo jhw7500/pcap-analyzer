@@ -18,7 +18,9 @@ from ..core.ping_matching import (
     PAIRED_STATUSES,
     PING_MATCH_WINDOW_SEC,
     build_ping_matches,
+    entry_flow,
     find_time_streaks,
+    flow_stations,
     ping_losses as _ping_losses,
     ping_pairs as _ping_pairs,
     split_echoes,
@@ -1970,9 +1972,10 @@ def _structured_diagnosis(
         refs, window = ev.ping_loss_evidence(evidence_items)
         basis_label = LOSS_BASIS_LABELS.get(loss_basis, "")
         metric_label = LOSS_METRIC_LABELS.get(loss_metric, "Ping Loss")
-        # 손실률은 네트워크 전체의 값이지만 잃은 ping이 어느 장치의 것인지는 프레임이 안다.
-        lost = set(refs)
-        macs = {m for f in frames if f.number in lost for m in (f.ta, f.ra)} if lost else set()
+        # 손실률은 네트워크 전체의 값이지만 잃은 ping을 어느 장치가 나르는지는 프레임이 안다.
+        # AP를 거치는 ping은 손실된 요청 프레임에 받는 장치가 없어 그 흐름 전체에서 찾는다.
+        carriers = flow_stations(frames, {})
+        macs = {m for item in evidence_items for m in carriers.get(entry_flow(item), ())}
         stas = signal.get("stas") or {}
         losers = sorted(macs & {s.get("mac") for s in stas.values() if isinstance(s, dict)})
         _add_net_issue(

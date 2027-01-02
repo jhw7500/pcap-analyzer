@@ -1,6 +1,8 @@
 """웹 시각화 분석 모듈 테스트."""
 import time
 
+import pytest
+
 from analyzer.core.indexer import FrameIndex
 from analyzer.web.delay_analysis import analyze_delays
 from analyzer.web.anomaly_frames import detect_anomalies
@@ -362,6 +364,43 @@ class TestSustainedDrop:
         """초당 3dB씩 10초 — 앞뒤 3초의 차이는 9dB뿐이지만 30dB가 떨어져 돌아오지 않는다."""
         r = _cliffs(_seconds(*[-50] * 10, *range(-53, -80, -3), *[-80] * 10))
         assert r["cliffs"] == [] and r["momentary"]["count"] == 0 and r["unclear"]
+
+    @pytest.mark.parametrize("step", [2, 3])
+    @pytest.mark.parametrize("swing", [3, 4])
+    def test_slide_that_also_swings_is_not_called_a_swing(self, step, swing):
+        """흔들리면 1~2초 만에 10dB가 벌어져 앞뒤 3초의 차이가 작다 — 그래도 30dB가 떨어져 돌아오지 않는다."""
+        r = _cliffs(_seconds(*[-50] * 12, *range(-50 - step, -80, -step), *[-80] * 12, swing=swing))
+        assert r["cliffs"] == [] and r["momentary"]["count"] == 0 and r["unclear"]
+
+    def test_swing_that_came_back_before_a_later_drop_is_still_a_swing(self):
+        """10초 안에 급강하가 뒤따라도, 그 전에 제 수준으로 돌아온 흔들림은 흔들림이다."""
+        r = _cliffs(_seconds(*[-50] * 12, -62, *[-50] * 4, *[-75] * 12))
+        assert len(r["cliffs"]) == 1 and r["unclear"] == []
+        assert r["momentary"] == {"count": 1, "max_db": 12}
+
+    def test_swing_that_came_back_before_a_later_slide_is_still_a_swing(self):
+        """제 수준으로 돌아온 흔들림은, 급강하로 세지 않는 느린 하락이 뒤따라도 흔들림이다."""
+        t = _seconds(*[-50] * 12, -62, -50, *range(-50, -80, -3), *[-80] * 12)
+        r = _cliffs(t)
+        assert r["cliffs"] == [] and r["momentary"] == {"count": 1, "max_db": 12}
+        assert r["unclear"] and all(u["epoch"] > t[12]["epoch"] for u in r["unclear"])
+
+    @pytest.mark.parametrize("levels", [
+        [-50] * 10 + [-70] * 4 + [-82] + [-74] * 12,
+        [-50] * 12 + [-62] + [-54] * 4 + [-75] * 12,
+        [-40] * 10 + [-60] * 4 + [-72] + [-64] * 4 + [-85] * 12,
+    ], ids=["after", "before", "between"])
+    def test_counted_drop_nearby_does_not_turn_a_swing_into_a_slide(self, levels):
+        """흔들린 뒤 4dB 낮아졌을 뿐이다 — 곁에서 이미 급강하로 센 낙폭을 그 흔들림에 더하지 않는다."""
+        r = _cliffs(_seconds(*levels))
+        assert r["cliffs"] and r["momentary"] == {"count": 1, "max_db": 12} and r["unclear"] == []
+
+    def test_slow_drift_of_a_rarely_seen_station_does_not_hide_its_swing(self):
+        """5초에 한 번 보이는 장치 — 10초 너머의 느린 변화까지 그 흔들림의 탓으로 보지 않는다."""
+        t = _seconds(*[-50 - 2 * i for i in range(20)], step=5)
+        t[10].update(rssi_min=t[10]["rssi"] - 6, rssi_max=t[10]["rssi"] + 6)
+        r = _cliffs(t)
+        assert r["momentary"] == {"count": 1, "max_db": 12} and r["unclear"] == []
 
     def test_swings_around_a_lasting_drop_are_sorted_out(self):
         r = _cliffs(_seconds(*[-50] * 10, -70, *[-50] * 10, *[-65] * 10, -85, *[-65] * 10, *[-80] * 10))
