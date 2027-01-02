@@ -782,8 +782,10 @@ function showAiReview(markdown, id) {
                             class="text-gray-400 hover:text-white text-xl ml-1">&times;</button>
                 </div>
             </div>
-            <div class="prose prose-invert prose-sm max-w-none whitespace-pre-wrap">${markdown}</div>
+            <div class="prose prose-invert prose-sm max-w-none whitespace-pre-wrap" id="ai-review-text"></div>
         </div>`;
+    // 본문은 AI가 쓴 글이라 HTML로 해석하지 않고 글자 그대로 보여준다.
+    document.getElementById('ai-review-text').textContent = markdown;
 }
 </script>
 {% endblock %}

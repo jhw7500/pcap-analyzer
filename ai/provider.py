@@ -31,8 +31,9 @@ async def _call_claude_cli(model: str, prompt: str, system: str) -> str:
         args += ["--append-system-prompt", system]
     if model:
         args += ["--model", model]
-    # 도구 호출 차단 (단순 LLM 응답만)
-    args += ["--allowedTools", ""]
+    # 도구 호출 차단 (단순 LLM 응답만). 프롬프트에는 캡처에서 읽은 문자열이 들어간다.
+    # --allowedTools ""는 허용 목록만 비울 뿐 도구를 끄지 않는다.
+    args += ["--tools", "", "--strict-mcp-config"]
 
     # Windows: npm 설치본 claude는 .cmd 배치 파일 — cmd.exe 경유로 실행
     if os.name == "nt" and claude_bin.lower().endswith((".cmd", ".bat")):

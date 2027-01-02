@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from statistics import median
 
+from .extractor import hide_wpa_key
+
 # tshark 가 NTP 타임스탬프를 렌더링하는 형식: "Jul 21, 2026 05:57:35.004315599 UTC"
 _NTP_TS_RE = re.compile(r"^(?P<body>[A-Z][a-z]{2} +\d+, +\d{4} +\d{2}:\d{2}:\d{2})\.(?P<frac>\d+)")
 
@@ -332,15 +334,16 @@ def extract_ntp_responses(
     """
     cmd = build_ntp_tshark_cmd(pcap, tshark_path=tshark_path, ssid=ssid, passphrase=passphrase)
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    stderr = hide_wpa_key(proc.stderr, cmd).strip()
     if proc.returncode != 0 and not proc.stdout:
-        raise RuntimeError(f"tshark 실패 ({pcap}): {proc.stderr.strip()[:300]}")
+        raise RuntimeError(f"tshark 실패 ({pcap}): {stderr[:300]}")
     warnings: list[str] = []
     if proc.returncode != 0:
         # 잘린 pcap 이다. 읽힌 프레임 자체는 정상이고 editcap 도 코드 0 으로 복구하므로
         # 오프셋을 무효화하지는 않는다 — 다만 출력이 원본보다 짧다는 사실은 알려야 한다.
         warnings.append(
             f"tshark 가 코드 {proc.returncode} 로 끝나 읽힌 부분만 사용한다 "
-            f"(pcap 끝이 잘렸다): {proc.stderr.strip()[:200]}"
+            f"(pcap 끝이 잘렸다): {stderr[:200]}"
         )
     return parse_ntp_tsv(proc.stdout), warnings
 

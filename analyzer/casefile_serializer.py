@@ -1,3 +1,4 @@
+import html
 from typing import Any
 
 from analyzer.casefile_schema import CasefileV1
@@ -29,5 +30,5 @@ def render_casefile_text(casefile: CasefileV1) -> str:
 
 
 def render_casefile_html(casefile: CasefileV1) -> str:
-    text = render_casefile_text(casefile).replace("\n", "<br>")
+    text = html.escape(render_casefile_text(casefile)).replace("\n", "<br>")
     return f"<html><body><h1>Casefile</h1><div>{text}</div></body></html>"

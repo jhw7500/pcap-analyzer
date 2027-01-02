@@ -64,8 +64,17 @@ python3 app.py
 설정 페이지(`/settings`)에서 GUI로 변경하거나 환경변수/`config.local.json`으로 지정.
 `tshark_path`는 서버에서 실행할 파일을 정하므로 설정 페이지에서 바꿀 수 없다.
 
+설정 페이지는 누구나 볼 수 있지만 저장은 제한된다.
+
+- 관리자 비밀번호를 정하지 않았으면 서버 PC에서 `http://localhost:8000/settings`로 연 화면에서만 저장된다.
+- `admin_password`를 정하면 어느 PC에서든 그 비밀번호를 넣어야 저장된다. 서버 PC에서도 묻는다.
+- `config.local.json`을 읽을 수 없으면(JSON 문법 오류 등) 아무도 저장할 수 없다. 파일을 고치면 풀린다.
+- 앞에 리버스 프록시를 두면 모든 접속이 서버 PC에서 온 것처럼 보일 수 있으므로 반드시 비밀번호를 정한다.
+- HTTP로 쓰면 비밀번호가 암호화되지 않은 채 전송된다. 다른 곳에서 쓰는 비밀번호를 넣지 않는다.
+
 | 키 | 환경변수 | 설명 |
 |---|---|---|
+| `admin_password` | `PCAP_ADMIN_PASSWORD` | 설정을 저장할 때 묻는 비밀번호. 설정 페이지에서는 바꿀 수 없다 |
 | `tshark_path` | `PCAP_TSHARK_PATH` | tshark 바이너리 경로 (자동 감지됨) |
 | `ai_provider` | `PCAP_AI_PROVIDER` | `claude` / `openai` / 빈 값(비활성화) |
 | `ai_api_key` | `PCAP_AI_API_KEY` | API 키 (환경변수 권장) |
