@@ -97,7 +97,7 @@ def _render(request: Request, next_url: str, error: str = "", typed: dict | None
         "needs_password": needs_password,
         "readable": readable,
         "can_save": readable and (needs_password or _opened_on_server(request)),
-        "local_url": f"http://localhost:{port}/settings",
+        "local_url": f"{request.url.scheme}://localhost:{port}/settings",
         # 키 칸은 비어서 다시 나온다 — 저장하지 못한 이유가 무엇이든 새 키는 남지 않는다.
         "error": error and f"{error} API 키를 새로 적었다면 다시 적어 주세요.",
     }, status_code=status if error else 200)

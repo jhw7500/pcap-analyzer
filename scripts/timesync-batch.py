@@ -89,8 +89,8 @@ _SECRET_FLAGS = frozenset({"--psk"})
 def mask_cmd(cmd: list[str]) -> str:
     """명령 에코용 문자열. PSK 같은 비밀값은 가린다.
 
-    터미널·CI 로그·화면 공유에 평문으로 남는 것을 막는다. (프로세스 목록 노출은
-    tshark CLI 구조상 못 막는다 — docs/TIMESYNC.md 참조.)
+    터미널·CI 로그·화면 공유에 평문으로 남는 것을 막는다. (이 스크립트와
+    하위 스크립트의 `--psk` 인자는 프로세스 목록에 보인다 — docs/TIMESYNC.md 참조.)
     """
     out: list[str] = []
     hide = False

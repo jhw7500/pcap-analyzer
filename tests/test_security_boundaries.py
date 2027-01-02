@@ -123,21 +123,23 @@ def test_claude_cli_runs_without_tools(monkeypatch):
 
 @pytest.fixture
 def echoing_tshark(tmp_path, monkeypatch):
-    """비밀번호 길이가 틀렸을 때의 tshark처럼 받은 인자를 오류 문구에 그대로 적는다."""
+    """받은 인자를 오류 문구에 그대로 적고 실패한다."""
     monkeypatch.setattr(extractor, "_filter_unsupported_fields", lambda path: (extractor.TSHARK_FIELDS, [], []))
     path = tmp_path / "tshark"
-    path.write_text('#!/bin/sh\nfor a; do case "$a" in uat:*) echo "Invalid -o flag \\"$a\\": too short" >&2;; esac; done\nexit 1\n')
+    path.write_text('#!/bin/sh\necho "bad arguments: $*" >&2\nexit 1\n')
     path.chmod(0o755)
     return str(path)
 
 
 def test_wifi_password_is_not_logged(echoing_tshark, capfd):
-    extractor.extract_frames("in.pcap", wpa_passphrase="s3cret", ssid="net", tshark_path=echoing_tshark)
-    log = capfd.readouterr().err
-    assert "호출 명령" in log and "too short" in log and "s3cret" not in log
+    warnings = []
+    extractor.extract_frames("in.pcap", wpa_passphrase="s3cret-key", ssid="net", tshark_path=echoing_tshark,
+                             warnings_out=warnings)
+    log = capfd.readouterr().err + "".join(warnings)
+    assert "호출 명령" in log and "bad arguments" in log and "s3cret" not in log
 
 
 def test_clock_check_error_does_not_repeat_the_wifi_password(echoing_tshark):
     with pytest.raises(RuntimeError) as caught:
-        timesync.extract_ntp_responses("in.pcap", ssid="net", passphrase="s3cret", tshark_path=echoing_tshark)
-    assert "too short" in str(caught.value) and "s3cret" not in str(caught.value)
+        timesync.extract_ntp_responses("in.pcap", ssid="net", passphrase="s3cret-key", tshark_path=echoing_tshark)
+    assert "bad arguments" in str(caught.value) and "s3cret" not in str(caught.value)

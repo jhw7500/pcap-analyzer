@@ -98,6 +98,7 @@ scp capture.pcap user@192.168.10.5:~/pcap-analyzer/data/pcap/
 PCAP_PORT=9000 python3 app.py                # 포트 변경
 PCAP_HOST=127.0.0.1 python3 app.py           # localhost only (LAN 노출 끔)
 PCAP_DEV_RELOAD=false python3 app.py         # 자동 리로드 끔 (분석 중 안정성)
+PCAP_SSL_CERTFILE=cert.pem PCAP_SSL_KEYFILE=key.pem python3 app.py   # HTTPS
 ```
 
 ## 7. 트러블슈팅

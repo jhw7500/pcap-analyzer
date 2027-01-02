@@ -4,12 +4,12 @@
 """
 import base64
 import shutil
-import subprocess
 import zlib
 
 import pytest
 
-from analyzer.core.extractor import build_tshark_cmd
+from analyzer.core.extractor import extract_frames
+from analyzer.core.wpa_key import encode_wpa_field
 
 pytestmark = pytest.mark.tshark
 
@@ -30,13 +30,30 @@ def _decrypted(tmp_path, passphrase):
         pytest.skip("tshark not installed")
     pcap = tmp_path / "wpa.pcap"
     pcap.write_bytes(CAPTURE)
-    cmd = build_tshark_cmd(str(pcap), passphrase, SSID)
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-    assert out.returncode == 0, out.stderr
-    return "10.0.0.2" in out.stdout
+    warnings = []
+    frames = extract_frames(str(pcap), wpa_passphrase=passphrase, ssid=SSID, warnings_out=warnings)
+    assert frames and not warnings
+    return any("10.0.0.2" in (f.ip_src, f.ip_dst) for f in frames)
 
 
 def test_capture_with_special_characters_is_decrypted(tmp_path):
+    assert _decrypted(tmp_path, PASSPHRASE)
+
+
+def _personal_keys(tmp_path, monkeypatch, text):
+    conf = tmp_path / "personal"
+    conf.mkdir()
+    (conf / "80211_keys").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("WIRESHARK_CONFIG_DIR", str(conf))
+
+
+def test_key_saved_in_wireshark_still_decrypts(tmp_path, monkeypatch):
+    _personal_keys(tmp_path, monkeypatch, f'"wpa-pwd","{encode_wpa_field(PASSPHRASE)}:{encode_wpa_field(SSID)}"\n')
+    assert _decrypted(tmp_path, "another-key")
+
+
+def test_broken_key_saved_in_wireshark_does_not_stop_the_given_one(tmp_path, monkeypatch):
+    _personal_keys(tmp_path, monkeypatch, '"wpa-pwd","short:net"\n')
     assert _decrypted(tmp_path, PASSPHRASE)
 
 

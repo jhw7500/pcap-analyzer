@@ -282,6 +282,15 @@ def test_leftover_settings_file_never_leaves_the_server(listing, config_file, mo
     assert any(fnmatch.fnmatchcase(names[0], p) for p in patterns if "config.local.json" in p)
 
 
+@pytest.mark.parametrize("name", ["key.pem", "server.key"])
+@pytest.mark.parametrize("listing", [".gitignore", "scripts/release-exclude.txt", "scripts/sync-from-linux.sh"])
+def test_https_key_never_leaves_the_server(listing, name):
+    """안내대로 프로그램 폴더에 만든 키가 저장소, 배포본, Windows 복사본에 들어가면 회수할 수 없다."""
+    lines = (Path(config.__file__).parent / listing).read_text(encoding="utf-8").splitlines()
+    patterns = [line.split("#")[0].strip().removeprefix("--exclude=") for line in lines]
+    assert any(fnmatch.fnmatchcase(name, p) for p in patterns)
+
+
 def _page_data(html):
     return re.search(r'<script type="application/json" id="analysis-data">(.*?)</script>', html, re.S).group(1)
 

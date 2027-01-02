@@ -12,18 +12,11 @@ class TestBuildTsharkCmd:
         assert "fields" in cmd
 
     def test_with_wpa(self):
-        cmd = build_tshark_cmd("/tmp/t.pcap", wpa_passphrase="pass", ssid="net")
-        joined = " ".join(cmd)
-        assert "wlan.enable_decryption" in joined
-        assert "pass:net" in joined
-
-    def test_wpa_key_is_written_so_tshark_reads_the_same_characters(self):
-        """tshark는 이 자리의 %를 해석하고 :에서 암호와 SSID를 나눈다."""
-        cmd = build_tshark_cmd("/tmp/t.pcap", wpa_passphrase="pa:ss%3a", ssid="my:n%t")
-        assert 'uat:80211_keys:"wpa-pwd","pa%3Ass%253a:my%3An%25t"' in cmd
+        cmd = build_tshark_cmd("/tmp/t.pcap", decrypt=True)
+        assert cmd[cmd.index("wlan.enable_decryption:TRUE") - 1] == "-o"
 
     def test_without_wpa_no_decryption(self):
-        cmd = build_tshark_cmd("/tmp/t.pcap", wpa_passphrase="", ssid="net")
+        cmd = build_tshark_cmd("/tmp/t.pcap")
         joined = " ".join(cmd)
         assert "wlan.enable_decryption" not in joined
 

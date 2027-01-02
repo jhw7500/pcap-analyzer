@@ -74,18 +74,6 @@ def test_reason_follows_what_tshark_said(fake_tshark, stderr, expected):
     assert expected in text
 
 
-def test_warning_does_not_repeat_the_wifi_password(tmp_path, fake_tshark):
-    """tshark는 비밀번호 길이가 틀리면 받은 인자를 오류 문구에 그대로 적는다."""
-    fake_tshark([])
-    tshark = _script(tmp_path / "tshark", 'for a; do case "$a" in uat:*) '
-                     'echo "tshark: Invalid -o flag \\"$a\\": must be between 8 and 63" >&2;; esac; done\nexit 1\n')
-    warnings = []
-    extractor.extract_frames("/tmp/in.pcap", wpa_passphrase="s3cret", ssid="net",
-                             tshark_path=tshark, warnings_out=warnings)
-    [text] = warnings
-    assert "must be between 8 and 63" in text and "s3cret" not in text
-
-
 def test_whole_capture_has_no_warning(fake_tshark):
     assert _extract(fake_tshark([_row(1, 1000), _row(2, 1001)])) == ([1, 2], [])
 

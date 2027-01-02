@@ -76,5 +76,9 @@ fi
 # [4] 서버 실행
 HOST="${PCAP_HOST:-0.0.0.0}"
 PORT="${PCAP_PORT:-8000}"
-echo "[4] 서버 시작 → http://${HOST}:${PORT}  (Ctrl+C 로 종료)"
+SCHEME=http
+if [[ -n "${PCAP_SSL_CERTFILE:-}" ]]; then
+    SCHEME=https
+fi
+echo "[4] 서버 시작 → ${SCHEME}://${HOST}:${PORT}  (Ctrl+C 로 종료)"
 exec python3 app.py
