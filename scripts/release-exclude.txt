@@ -29,6 +29,8 @@ config.local.json
 .config.local.json.*.tmp
 .env
 .env.*
+*.pem
+*.key
 
 # Capture files (pcap-analyzer 특성상 PII 포함 — release에 절대 포함 금지)
 *.pcap

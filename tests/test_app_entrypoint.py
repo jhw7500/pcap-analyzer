@@ -1,5 +1,6 @@
 """app.py __main__ 블록 env override 동작 검증."""
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -112,3 +113,19 @@ def test_run_script_shows_the_address_that_works(tmp_path, monkeypatch, env, sch
     (tmp_path / ".env").write_text(env)
     out = subprocess.run(["bash", tmp_path / "run.sh"], capture_output=True, text=True, check=True).stdout
     assert f"   {scheme}://localhost:8000\n" in out and f"{'https' if scheme == 'http' else 'http'}://" not in out
+
+
+@pytest.mark.parametrize("env, scheme", [({}, "http"), ({CERT: "cert.pem"}, "https")])
+def test_windows_script_shows_the_address_that_works(env, scheme):
+    """배너에 쓰이는 `set`, `if defined`, `echo` 줄만 cmd.exe와 같은 뜻으로 따라간다."""
+    values, shown = {"LAN_IP": "10.0.0.5", **env}, []
+    for line in (Path(__file__).parent.parent / "scripts/release-templates/run.bat").read_text().splitlines():
+        if found := re.fullmatch(r"if (not )?defined (\w+) (.+)", line):
+            if (found[2] in values) is bool(found[1]):
+                continue
+            line = found[3]
+        if found := re.fullmatch(r"set (\w+)=(.*)", line):
+            values[found[1]] = found[2]
+        elif line.startswith("echo "):
+            shown.append(re.sub(r"!(\w+)!", lambda name: values.get(name[1], ""), line.removeprefix("echo ")))
+    assert f"   {scheme}://localhost:8000" in shown and f"   {scheme}://10.0.0.5:8000  ^(LAN^)" in shown

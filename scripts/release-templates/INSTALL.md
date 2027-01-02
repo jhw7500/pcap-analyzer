@@ -129,10 +129,10 @@ set PCAP_PORT=9000 && run.bat  # Windows
 
 HTTP로 쓰면 Wi-Fi 암호와 관리자 비밀번호가 망에 그대로 지나갑니다. 인증서를 지정하면 HTTPS로 뜹니다.
 
-1. 사내에서 발급한 인증서와 키(PEM)를 준비합니다. 없으면 직접 만듭니다. `192.168.x.x`는 서버의 IP로 바꿉니다.
+1. 사내에서 발급한 인증서와 키(PEM)를 준비합니다. 없으면 OpenSSL 3으로 직접 만듭니다. `192.168.x.x`는 서버의 IP로 바꿉니다.
 
    ```bash
-   openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout key.pem -out cert.pem -subj "/CN=pcap-analyzer" -addext "subjectAltName=DNS:localhost,IP:192.168.x.x"
+   openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout key.pem -out cert.pem -subj "/CN=pcap-analyzer" -addext "subjectAltName=DNS:localhost,IP:192.168.x.x" -addext "basicConstraints=critical,CA:FALSE" -addext "extendedKeyUsage=serverAuth"
    ```
 
    Windows에는 `openssl`이 없을 수 있습니다. Git for Windows의 Git Bash에서는 `-subj "//CN=pcap-analyzer"`로 바꿔 실행합니다.
@@ -144,7 +144,7 @@ HTTP로 쓰면 Wi-Fi 암호와 관리자 비밀번호가 망에 그대로 지나
    PCAP_SSL_KEYFILE=key.pem
    ```
 
-배너에 나오는 `https://` 주소로 접속합니다. 직접 만든 인증서는 브라우저가 경고하며, 접속할 PC에 `cert.pem`을 신뢰할 인증서로 등록하면 사라집니다. `key.pem`은 다른 사람에게 주지 않습니다.
+배너에 나오는 `https://` 주소로 접속합니다. 직접 만든 인증서는 브라우저가 경고합니다. 경고 화면에서 본 인증서의 SHA-256 지문이 서버에서 `openssl x509 -in cert.pem -noout -fingerprint -sha256`으로 본 값과 같으면 계속합니다. 경고가 없어야 하면 사내에서 발급한 인증서를 씁니다. `key.pem`은 다른 사람에게 주지 않습니다.
 
 ### .env 파일 사용 (선택)
 

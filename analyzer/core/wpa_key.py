@@ -48,10 +48,12 @@ def _copy_personal_settings(tshark_path: str, folder: Path) -> str:
         return ""
     rows = (line.partition(":") for line in (out.stdout or "").splitlines())
     personal = next((path.strip() for name, _, path in rows if name == "Personal configuration"), "")
-    if not personal or not os.path.isdir(personal):
+    try:
+        files = list(Path(personal).iterdir()) if personal else []
+    except OSError:  # 없거나 읽을 수 없는 폴더
         return ""
     keys = ""
-    for path in Path(personal).iterdir():
+    for path in files:
         try:
             if path.name == _KEY_FILE:
                 keys = path.read_text(encoding="utf-8")

@@ -108,6 +108,16 @@ def test_broken_personal_keys_do_not_hide_the_given_one(tshark):
     assert (tshark.seen / "conf/80211_keys").read_text() == KEY_LINE
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root는 잠긴 폴더도 읽는다")
+def test_unreadable_personal_settings_do_not_stop_the_analysis(tshark):
+    tshark.home.chmod(0)
+    try:
+        _frames(tshark())
+    finally:
+        tshark.home.chmod(0o700)
+    assert (tshark.seen / "conf/80211_keys").read_text() == KEY_LINE
+
+
 @pytest.mark.parametrize("password, ssid, word", [
     ("짧음", "net", "63"), ("x" * 7, "net", "63"), ("x" * 64, "net", "63"), ("x" * 8, "s" * 33, "32"),
 ])
