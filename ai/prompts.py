@@ -456,6 +456,15 @@ def _build_signal_section(signal: dict, cliffs: Any) -> list:
                 else ""
             )
             lines.append(f"  · t={ts} {sta_name}: {drop}dB drop{ctx}")
+    for sta_name, cd in (cliffs.items() if isinstance(cliffs, dict) else ()):
+        swing = (cd.get("momentary") if isinstance(cd, dict) else None) or {}
+        if swing.get("count"):
+            lines.append(f"- 순간 흔들림(참고, 급강하 아님) {sta_name}: "
+                         f"10dB 이상 {_fmt_int(swing['count'])}회, 최대 {swing['max_db']}dB")
+        unclear = cd.get("unclear") if isinstance(cd, dict) else None
+        if unclear:
+            lines.append(f"- 이어졌을 수 있는 하락 {sta_name}: {_fmt_int(len(unclear))}회 "
+                         "(급강하로 단정할 수 없음 — 천천히 떨어졌거나 앞뒤로 신호가 드문드문 잡힘)")
     return lines
 
 

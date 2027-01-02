@@ -2336,6 +2336,9 @@
                 ? '<div class="text-gray-400 text-xs">측정한 항목에서는 문제 없음</div>'
                 : '<div class="text-green-400 text-xs">\u2713 정상</div>');
 
+            const drops = (DATA.signal_cliffs || {})[sd.name] || {};
+            const swing = drops.momentary || {};
+            const unclear = (drops.unclear || []).length;
             return `<div class="bg-gray-800 rounded-lg p-4 border ${borderC}">
                 <div class="flex justify-between items-center mb-3">
                     <span class="font-semibold">${escapeHtml(sd.name)}</span>
@@ -2354,6 +2357,8 @@
                     <div>RSSI: ${m.rssi_avg || '-'}dBm</div>
                     <div>\ub85c\ubc0d: ${m.roaming_count || 0}\ud68c</div>
                     <div>\ub290\ub9b0: ${m.slow_roaming || 0}\ud68c</div>
+                    ${swing.count ? `<div class="col-span-2" title="5초 안에서 신호가 10dB 이상 벌어진 횟수. 평소에도 흔해 문제로 세지 않습니다">순간 흔들림 ${swing.count.toLocaleString('en-US')}회 (최대 ${swing.max_db}dB, 참고)</div>` : ''}
+                    ${unclear ? `<div class="col-span-2" title="신호가 10dB 이상 떨어진 뒤 돌아왔는지 확인하지 못했습니다. 급강하 기준보다 천천히 떨어졌거나 앞뒤로 신호가 드문드문 잡힌 곳입니다">이어졌을 수 있는 하락 ${unclear.toLocaleString('en-US')}회</div>` : ''}
                 </div>
                 <div class="border-t border-gray-700 pt-2">${issueHtml}</div>
             </div>`;

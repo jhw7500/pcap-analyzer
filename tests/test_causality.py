@@ -509,3 +509,105 @@ def test_attach_network_signals_any_member_overlap_with_one_member():
     _attach_network_signals(clusters, net_signals)
     types = {s["signal_type"] for s in clusters[0]}
     assert SIG_HIGH_LOSS in types
+
+
+# ── 시간이 실제로 맞을 때만 묶는다 ─────────────────────────────────────────
+
+def _net(stype, start, end, **extra):
+    return {**_make_issue(stype, start, end, [9]), "category": "네트워크", **extra}
+
+
+def test_signals_that_span_the_capture_are_not_tied():
+    """캡처 내내 이어진 신호는 모든 것과 겹친다 — 겹쳤다는 사실이 아무것도 말해 주지 않는다."""
+    whole = [_make_issue(t, 0, 7200, [1]) for t in ("mcs_hotspot", "frequent_roaming", "signal_cliff")]
+    diag = _diag([("STA1", "AA", [*whole, _make_issue(SIG_HIGH_RETRY, 102, 108, [2])])])
+    diag["issues"] = [_net("legacy_heavy", 0, 7200), _net("delay_zone", 5, 7100)]
+    assert build_correlations(diag) == []
+
+
+def test_signals_within_a_minute_are_tied_and_longer_ones_are_not():
+    for length, tied in ((60, 1), (61, 0)):
+        diag = _diag([("STA1", "AA", [_make_issue(SIG_WEAK_RSSI, 100, 100 + length, [1]),
+                                      _make_issue(SIG_HIGH_RETRY, 102, 108, [2])])])
+        assert len(build_correlations(diag)) == tied
+
+
+def test_short_capture_is_not_tied_by_signals_that_span_it():
+    """24초짜리 캡처에서는 캡처 전체에 걸친 신호도 1분보다 짧다."""
+    diag = _diag([("STA1", "AA", [_make_issue(SIG_HIGH_RETRY, 100, 109, [1])])])
+    diag["issues"] = [_net("anomaly", 100, 124)]
+    assert build_correlations(diag, capture_sec=24) == []
+    # 절반 이하만 차지하는 신호끼리는 짧은 캡처에서도 묶는다.
+    diag["issues"] = [_net("anomaly", 100, 112)]
+    assert len(build_correlations(diag, capture_sec=24)) == 1
+
+
+def test_network_totals_are_not_blamed_on_one_station():
+    """네트워크 전체의 재시도율, 느린 로밍, 예전 방식 송신 비율에는 다른 장치의 몫이 섞여 있다."""
+    for total in (SIG_SLOW_ROAMING, SIG_HIGH_RETRY, "legacy_heavy"):
+        diag = _diag([("STA1", "AA", [_make_issue(SIG_WEAK_RSSI, 100, 110, [1])])])
+        diag["issues"] = [_net(total, 100, 110)]
+        assert build_correlations(diag) == []
+
+
+def test_loss_of_another_station_is_not_attached():
+    diag = _diag([("STA1", "AA", [_make_issue(SIG_HIGH_RETRY, 100, 110, [1])]),
+                  ("STA2", "BB", [_make_issue(SIG_HIGH_RETRY, 100, 110, [2])])])
+    diag["issues"] = [_net("wired_loss", 101, 106, sta_macs=["BB"])]
+    assert [c["sta_mac"] for c in build_correlations(diag)] == ["BB"]
+    # 어느 장치의 손실인지 모르면 전처럼 시간이 맞는 장치에 모두 붙인다.
+    diag["issues"] = [_net("wired_loss", 101, 106)]
+    assert {c["sta_mac"] for c in build_correlations(diag)} == {"AA", "BB"}
+
+
+def test_diagnosis_passes_the_capture_length(monkeypatch):
+    from analyzer.core.modules import causality
+    from analyzer.web.structured import _structured_diagnosis
+    from tests.conftest import make_frame
+
+    seen = []
+    monkeypatch.setattr(causality, "build_correlations", lambda d, capture_sec=None: seen.append(capture_sec) or [])
+    _structured_diagnosis({}, [make_frame(number=i, epoch=1000.0 + i * 8) for i in range(4)])
+    _structured_diagnosis({}, [])
+    assert seen == [24.0, None]
+
+
+def _diagnose(frames, retry_pct, ping=None):
+    """프레임에서 신호·급강하를 만들어 진단까지 돌린다. retry_pct는 STA1, STA2 차례."""
+    from analyzer.web.signal_cliff import analyze_signal_cliffs
+    from analyzer.web.structured import _structured_diagnosis, _structured_signal
+    from tests.conftest import SAMPLE_ROLES, FrameIndex
+
+    index = FrameIndex(frames, dict(SAMPLE_ROLES))
+    signal = _structured_signal(frames, SAMPLE_ROLES, index)
+    return _structured_diagnosis({
+        "ping": ping or {}, "signal": signal, "signal_cliffs": analyze_signal_cliffs(signal),
+        "device_stats": {n: {"retry_pct": p, "retry_base": 100} for n, p in zip(signal["stas"], retry_pct)},
+    }, frames, index)
+
+
+def test_drop_and_retry_burst_at_the_same_instant_are_tied():
+    from tests.conftest import make_frame
+
+    frames = [make_frame(number=i, epoch=1000 + i / 10, subtype="40", rssi="-50" if i < 945 else "-75",
+                         retry=945 <= i < 985) for i in range(1, 2000)]
+    diag = _diagnose(frames, (30, 0))
+    drop = next(i for i in diag["sta_diags"][0]["issues"] if i["signal_type"] == "signal_cliff")
+    assert drop["time_window"]["start_epoch"] <= 1094.5 <= drop["time_window"]["end_epoch"]
+    assert {frames[n - 1].rssi for n in drop["frame_refs"]} == {"-50", "-75"}
+    assert [c["title"] for c in diag["correlations"]] == ["신호 급강하로 인한 retry 폭증"]
+
+
+def test_ping_loss_is_tied_only_to_the_station_that_lost_it():
+    """손실률은 네트워크 전체의 값이지만, 근거 프레임은 어느 장치의 손실인지 안다."""
+    from tests.conftest import STA1, STA2, make_frame
+
+    frames = []
+    for i in range(200):
+        for k, sta in enumerate((STA1, STA2)):
+            frames.append(make_frame(number=2 * i + k + 1, epoch=1000.0 + i + k / 10, ta=sta, subtype="40", rssi="-50",
+                                     retry=60 <= i < 65, ip_src=f"10.0.0.{k + 1}", ip_dst="10.0.0.9", icmp_type="0"))
+    lost = [{"req_num": 2 * i + 2, "epoch": 1000.0 + i, "status": "loss"} for i in (60, 61, 62)]
+    diag = _diagnose(frames, (30, 30), {"available": True, "stats": {"loss_pct": 10, "total": 200},
+                                        "losses": lost, "full_list": lost})
+    assert [(c["sta_mac"], c["title"]) for c in diag["correlations"]] == [(STA2, "혼잡으로 인한 ping loss")]

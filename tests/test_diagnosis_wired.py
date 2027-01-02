@@ -128,6 +128,19 @@ def test_signal_cliff_overlap_alone_triggers_high():
     assert c["refs"] == [5]
 
 
+def test_fall_that_may_have_lasted_is_named_without_raising_severity():
+    """급강하로 단정하지 못한 하락이 창 안에 있으면 "이상 징후 없음"이라고 하지 않는다."""
+    frames = [_ping_anchor(number=5, epoch=1005.2), make_frame(number=6, epoch=1007.5, subtype="40")]
+    fall = {"epoch": 1005.0, "duration_sec": 1.0, "drop_db": 12}
+    for name, named in (("STA1(0002)", True), ("STA2(0003)", False)):  # 다른 장치의 하락은 세지 않는다
+        cliffs = {name: {"cliffs": [], "unclear": [fall]}}
+        c, = _ground_truth_issue_candidates(GT, frames, cliffs, SIGNAL_STAS)
+        assert c["issue"]["severity"] == "medium"
+        assert ("이어졌을 수 있는 신호 하락 1건" in c["issue"]["msg"]) == named
+        assert ("이상 징후 없음" in c["issue"]["msg"]) != named
+        assert c["refs"] == ([5] if named else [5, 6])
+
+
 def test_signal_cliff_outside_window_not_counted():
     """cliff 시간 구간이 손실 창과 안 겹치면 무시된다."""
     frames = [_ping_anchor(number=5, epoch=1005.2)]
@@ -734,3 +747,18 @@ def test_unaligned_clock_weakens_the_comparison(roaming, method, certain):
 
     assert ("시계 차이 미확인" not in issue["msg"]) is certain
     assert issue["severity"] == ("high" if roaming and certain else "medium")
+
+
+def test_loss_names_its_station_only_when_known():
+    """종합 진단이 다른 장치의 손실을 묶지 않도록 대상 장치를 함께 넘긴다."""
+    frames = [_ping_anchor(number=7, epoch=1005.2)]
+    known = _ground_truth_issue_candidates(GT, frames)[0]["issue"]
+    unknown = _ground_truth_issue_candidates(GT_NO_MATCH, [make_frame(number=7, epoch=1005.2, subtype="40")])[0]["issue"]
+    assert known["sta_macs"] == [frames[0].ta] and "sta_macs" not in unknown
+
+
+def test_no_sign_says_what_was_checked():
+    """무선에서 찾아본 것은 세 가지뿐이라, 그것으로 유선 탓이라고 단정하지 않는다."""
+    issue = _ground_truth_issue_candidates(GT, [_ping_anchor(number=7, epoch=1005.2)])[0]["issue"]
+    assert "이상 징후 없음 (로밍·재전송 폭주·신호 급강하를 찾지 못함, 프레임 1건" in issue["msg"]
+    assert issue["action"].startswith("무선에서는 원인을 찾지 못했습니다.") and "의심하세요" not in issue["action"]

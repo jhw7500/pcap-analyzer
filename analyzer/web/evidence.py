@@ -11,11 +11,13 @@ frame.number(`frame_refs`)와 시간 구간(`time_window` = {start_epoch, end_ep
 블록의 frames도 합집합 후 상한(`DEBUG_FRAME_CAP`)을 둔다. 시계열은
 timeline_series의 project_* 함수로 공유 시간축 위에 다운샘플해 bounded하게 유지.
 """
-from bisect import bisect_left
+from bisect import bisect_right
+from itertools import accumulate
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..core.models import Frame
 from .frame_table import frame_to_row
+from .signal_cliff import SIDE_SEC
 from ..core.detector import mac_name
 from .timeline_axis import build_time_axis
 from .timeline_series import (
@@ -207,6 +209,12 @@ def mcs_hotspot_evidence(
     return [f.number for f in matches], _window([f.epoch for f in matches])
 
 
+def _end_epoch(cliff: Dict[str, Any]) -> float:
+    """다 떨어진 시각 — 걸린 시간을 모르면 epoch 그대로."""
+    duration = cliff.get("duration_sec")
+    return float(cliff["epoch"]) + (duration if isinstance(duration, (int, float)) else 0)
+
+
 def cliff_evidence(
     sta_mac: str,
     cliffs: List[Dict[str, Any]],
@@ -216,9 +224,10 @@ def cliff_evidence(
 ) -> Tuple[List[int], Optional[Dict[str, float]]]:
     """신호 급강하(cliff) 이벤트 근처 STA 프레임을 근거로 추출.
 
-    cliff 이벤트는 epoch만 가진다(frame.number 없음). 각 cliff epoch ±pad_sec
-    안의 STA 송신 프레임 frame.number를 모으고, time_window는 cliff epoch들의
-    범위로 만든다. 근처 프레임을 못 찾으면 가장 큰 cliff 근처 STA 최저 RSSI
+    cliff 이벤트는 시각만 가진다(frame.number 없음). 각 cliff가 떨어지기 시작해서
+    다 떨어질 때까지(epoch ~ epoch+duration_sec)와 그 앞뒤 pad_sec 안의 STA 송신
+    프레임 frame.number를 모은다. time_window는 첫 cliff부터, 마지막 cliff가 이어진
+    하락인지 본 시각(떨어진 뒤 3초)까지다. 근처 프레임을 못 찾으면 가장 큰 cliff 근처 STA 최저 RSSI
     프레임으로 fallback해 결론이 드롭되지 않게 한다. 끝내 없으면 ([], None).
     """
     if not cliffs:
@@ -237,18 +246,18 @@ def cliff_evidence(
     ]
     if not cliff_epochs:
         return [], None
-    # cliff_epochs를 정렬해 프레임마다 **가장 가까운 cliff 2개만** bisect로 본다.
-    # 이전 구현은 프레임 × cliff 전수 비교(any())라 O(N×K)였다 — 2시간·143만
-    # 프레임 실측에서 진단/디버그 블록 69초의 주 원인이었다. 정렬돼 있으면 좌우
-    # 이웃이 pad_sec 밖일 때 나머지도 전부 밖이라 결과는 완전히 동일하다.
-    sorted_eps = sorted(cliff_epochs)
+    # 구간을 시작 시각으로 정렬하고 "여기까지 시작한 구간 중 가장 늦은 끝"을 함께
+    # 둔다 — 프레임마다 bisect 한 번이면 어느 구간 안인지 정해진다. 이전 구현은
+    # 프레임 × cliff 전수 비교(any())라 2시간·143만 프레임 실측에서 69초가 걸렸다.
+    spans = sorted((float(c["epoch"]), _end_epoch(c)) for c in cliffs
+                   if isinstance(c.get("epoch"), (int, float)))
+    starts = [start for start, _ in spans]
+    latest = list(accumulate((end for _, end in spans), max))
     nums: List[int] = []
     for f in sta_tx:
-        i = bisect_left(sorted_eps, f.epoch)
-        for j in (i - 1, i):
-            if 0 <= j < len(sorted_eps) and abs(f.epoch - sorted_eps[j]) <= pad_sec:
-                nums.append(f.number)
-                break
+        i = bisect_right(starts, f.epoch + pad_sec) - 1
+        if i >= 0 and latest[i] >= f.epoch - pad_sec:
+            nums.append(f.number)
     if not nums:
         # fallback: 가장 큰 drop을 가진 cliff 근처의 STA 최저 RSSI 프레임.
         worst = max(
@@ -267,7 +276,7 @@ def cliff_evidence(
             nums = [f.number for f in near if f.rssi_first == min_rssi]
     if not nums:
         return [], None
-    return nums, _window(cliff_epochs)
+    return nums, _window(cliff_epochs + [end + SIDE_SEC for start, end in spans if end > start])
 
 
 def network_legacy_evidence(

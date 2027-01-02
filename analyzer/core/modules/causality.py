@@ -7,7 +7,8 @@
 
 핵심 가정:
 - 같은 STA의 여러 signal이 같은 시간 구간에 동시 관찰되면 인과 관계 가능성이
-  높음 (예: 약신호 + retry 폭증 + 슬로우 로밍 = 약전계 가설).
+  높음 (예: 약신호 + retry 폭증 + 슬로우 로밍 = 약전계 가설). 1분이나 캡처의
+  절반을 넘는 구간은 무엇과도 겹치므로 묶지 않는다.
 - 시간만 우연히 겹친 가능성도 있어 confidence는 1.0이 되지 않으며 결합
   신호 수와 윈도우 겹침 비율로 산출한다.
 """
@@ -33,6 +34,11 @@ SIG_LEGACY_HEAVY = "legacy_heavy"
 DEFAULT_OVERLAP_RATIO = 0.5
 # correlation 1건의 최소 결합 신호 수.
 MIN_CLUSTER_SIZE = 2
+# 이보다 긴 구간은 다른 신호와 묶지 않는다. 신호 대부분은 첫 건부터 마지막 건까지를
+# 구간으로 가져 캡처 전체에 걸치는데, 그런 구간은 무엇과도 겹쳐 근거가 되지 못한다.
+MAX_TIE_SEC = 60
+# 네트워크 전체 합계 — 다른 장치의 몫이 섞여 있고, 장치별 신호가 따로 있다.
+NETWORK_TOTALS = {SIG_HIGH_RETRY, SIG_SLOW_ROAMING, SIG_LEGACY_HEAVY}
 # confidence 산출 파라미터.
 CONF_BASE = 0.5
 CONF_PER_SIGNAL = 0.15
@@ -121,18 +127,29 @@ def _window_union(windows: Sequence[Dict[str, float]]) -> Optional[Dict[str, flo
     return {"start_epoch": min(starts), "end_epoch": max(ends)}
 
 
+def _is_brief(window: Any, limit: float) -> bool:
+    """그 시각을 짚어 말할 수 있을 만큼 짧은 구간인가."""
+    if not isinstance(window, dict):
+        return False
+    start, end = window.get("start_epoch"), window.get("end_epoch")
+    return (isinstance(start, (int, float)) and isinstance(end, (int, float))
+            and end - start <= limit)
+
+
 def _collect_signals(
-    diagnosis: Dict[str, Any],
+    diagnosis: Dict[str, Any], limit: float = MAX_TIE_SEC,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """진단 결과에서 cluster 후보 signal들을 추출. (sta, network) 튜플 반환.
 
     - STA signals: sta_diags의 issues 중 signal_type+time_window 보유. 같은
       STA 기준 결합이 인과 신호로 가장 의미 있음.
     - Network signals: diagnosis["issues"](all_issues) 중 sta_diags 카테고리가
-      아닌 순수 네트워크 항목(ping loss, 네트워크 retry, 지연 구간, 이상 등).
+      아닌 순수 네트워크 항목(ping loss, 지연 구간, 이상 등). 전체 합계인
+      항목(NETWORK_TOTALS)은 뺀다.
       sta_diags 승격 항목은 category가 STA name과 일치해 자연 분리된다.
-      network signal은 STA 무관이라 cluster 후처리(cross-attach)에서 시간
-      윈도우가 겹치는 STA cluster에 추가 신호로 합류시킨다.
+      network signal은 cluster 후처리(cross-attach)에서 시간 윈도우가 겹치는
+      STA cluster에 추가 신호로 합류시킨다. 대상 장치(sta_macs)를 알면 그
+      장치에만 붙인다.
 
     각 signal dict 구조:
         {
@@ -158,7 +175,7 @@ def _collect_signals(
             stype = issue.get("signal_type")
             tw = issue.get("time_window")
             refs = issue.get("frame_refs") or []
-            if not stype or not tw:
+            if not stype or not _is_brief(tw, limit):
                 continue
             sta_signals.append({
                 "sta_mac": mac,
@@ -180,10 +197,11 @@ def _collect_signals(
         refs = issue.get("frame_refs") or []
         cat = issue.get("category")
         # sta_diags에서 승격된 카테고리는 STA name과 동일 — 중복 제외.
-        if not stype or not tw or cat in sta_names:
+        if not stype or not _is_brief(tw, limit) or cat in sta_names or stype in NETWORK_TOTALS:
             continue
         net_signals.append({
             "sta_mac": None,
+            "sta_macs": issue.get("sta_macs"),
             "sta_name": None,
             "sta_diag_index": None,
             "issue_index": ii,
@@ -242,13 +260,16 @@ def _attach_network_signals(
     문제가 생긴다. any-member 정책은 적어도 한 STA 신호와는 시간이 맞는
     network 사건만 합류시켜 인과 가설을 명확히 한다.
 
-    in-place로 cluster 리스트를 변경. network signal은 STA 무관이라 같은
+    in-place로 cluster 리스트를 변경. 대상 장치를 모르는 network signal은 같은
     네트워크 사건이 여러 STA cluster에 동시 합류할 수 있다(중복 OK —
     distinct signal_type 수가 confidence를 결정하므로 각 cluster 안에서
     1회 카운트).
     """
     for ns in net_signals:
         for cl in clusters:
+            # 대상 장치를 아는 사건(ping 손실)은 그 장치에만 붙인다.
+            if ns.get("sta_macs") and cl[0].get("sta_mac") not in ns["sta_macs"]:
+                continue
             if any(_overlap_ratio(ns["time_window"], m["time_window"])
                    >= overlap_threshold for m in cl):
                 cl.append(ns)
@@ -345,23 +366,27 @@ def _correlation_from_cluster(cluster: Sequence[Dict[str, Any]]) -> Dict[str, An
     }
 
 
-def build_correlations(diagnosis: Dict[str, Any]) -> List[Dict[str, Any]]:
+def build_correlations(
+    diagnosis: Dict[str, Any], capture_sec: Optional[float] = None,
+) -> List[Dict[str, Any]]:
     """진단 결과에서 시간 동기 결합 결론을 산출.
 
     STA 단위 signal로 그리디 클러스터링 후, 네트워크 레벨 signal(ping loss,
-    네트워크 retry, 지연 구간, 이상 등)은 시간 윈도우가 겹치는 STA cluster에
+    지연 구간, 이상 등)은 시간 윈도우가 겹치는 STA cluster에
     추가 신호로 cross-attach. cluster 안 distinct signal_type 수가
     MIN_CLUSTER_SIZE 이상일 때만 correlation을 만든다.
 
     Args:
         diagnosis: _structured_diagnosis 반환값. None/non-dict은 빈 리스트.
+        capture_sec: 캡처 길이. 그 절반이 1분보다 짧으면 절반까지만 묶는다.
 
     Returns:
         correlation 객체 리스트(confidence 내림차순). 결합 후보 부족 시 [].
     """
     if not isinstance(diagnosis, dict):
         return []
-    sta_signals, net_signals = _collect_signals(diagnosis)
+    limit = MAX_TIE_SEC if capture_sec is None else min(MAX_TIE_SEC, capture_sec / 2)
+    sta_signals, net_signals = _collect_signals(diagnosis, limit)
     if not sta_signals:
         logger.debug("build_correlations: no STA signals → 빈 리스트")
         return []
