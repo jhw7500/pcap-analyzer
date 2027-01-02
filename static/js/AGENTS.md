@@ -20,7 +20,7 @@
 
 ### Working In This Directory
 - 모든 JS 파일은 IIFE `(function() { ... })()` 패턴으로 격리.
-- `DATA` 전역 변수는 `analysis.html` 템플릿에서 `{{ result_json|safe }}`로 주입.
+- `DATA` 전역 변수는 `analysis.html` 템플릿이 `#analysis-data`에 실은 JSON을 `JSON.parse`로 읽어 만든다.
 - Plotly.js 차트 설정은 `DARK` 상수로 다크 테마 통일.
 - `COLORS` 배열로 일관된 색상 팔레트 사용.
 

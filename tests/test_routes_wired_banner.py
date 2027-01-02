@@ -64,8 +64,8 @@ def test_result_without_structured_key_renders(tmp_path, monkeypatch):
 
 
 def _data_script(html: str) -> str:
-    """analysis.html의 `const DATA = {...};`에 실제로 심긴 JSON 텍스트."""
-    m = re.search(r"const DATA = (.*?);\n", html, re.S)
+    """analysis.html의 `#analysis-data`에 실제로 심긴 JSON 텍스트."""
+    m = re.search(r'<script type="application/json" id="analysis-data">(.*?)</script>', html, re.S)
     assert m is not None, "result_json 스크립트 블록을 찾지 못했다"
     return m.group(1)
 

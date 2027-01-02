@@ -80,6 +80,7 @@ python3 app.py
 | `ai_api_key` | `PCAP_AI_API_KEY` | API 키 (환경변수 권장) |
 | `ai_model` | `PCAP_AI_MODEL` | 예: `claude-sonnet-4-6` |
 | `ai_auto_review` | `PCAP_AI_AUTO_REVIEW` | 분석 완료 시 자동 AI 리뷰 |
+| `max_concurrent_analyses` | `PCAP_MAX_CONCURRENT_ANALYSES` | 동시에 돌리는 분석 수 (기본 2). 넘는 분석은 올린 순서대로 기다린다. 설정 페이지에는 없다 |
 | `ui_offline_assets` | `PCAP_UI_OFFLINE_ASSETS` | **기본 `true`**(오프라인) — 로컬 `static/vendor/` 사용. `false`면 CDN(`cdn.tailwindcss.com`·`cdn.plot.ly`) |
 
 ## 리포트 export
@@ -155,6 +156,7 @@ CDN을 쓰려면(온라인 전용) 설정 페이지에서 "오프라인 에셋 �
 | 분할 캡처 업로드가 "mergecap이 필요합니다"로 거부 | `mergecap` 미설치. `apt install wireshark-common` 또는 `PCAP_MERGECAP_PATH`로 경로 지정. 파일 하나만 올리면 필요 없다. |
 | 디스크 여유가 적은 호스트 | 분석 중 임시 pcap이 최대 8GB(요청 합계 상한)까지 쓰인다. 여유가 적으면 `max_upload_mb`를 낮춰 잡을 것. |
 | "프레임을 추출하지 못했습니다" | tshark 버전 호환성 문제 가능. 결과 JSON의 `tshark_version` 확인. 4.x 권장. |
+| "앞선 분석을 기다리는 중..." | 동시에 도는 분석이 상한에 찼다. 차례가 오면 시작한다. 창을 닫아도 줄에 남아 분석되고 결과는 목록에 나온다. 모두 멈추려면 서버에서 `curl -X POST http://localhost:8000/api/cancel`. 서버 메모리가 넉넉하면 `PCAP_MAX_CONCURRENT_ANALYSES`를 높인다. |
 | 분석이 멈춰 보임 | 수백만 프레임 pcap은 시간이 걸림. `/api/progress`로 확인. |
 | 로밍이 감지되지 않음 | 캡처 시작 시점이 AP 전환 뒤라 Auth 프레임이 없을 수 있음. |
 

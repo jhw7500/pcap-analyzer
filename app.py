@@ -43,6 +43,7 @@ async def _no_cache_static(request: Request, call_next):
 @app.on_event("startup")
 async def startup():
     config.ensure_data_dir()
+    print(f"동시 분석 상한: {config.max_concurrent_analyses()}건")
     tshark = config.detect_tshark()
     if tshark:
         info = detect_tshark_version(tshark)

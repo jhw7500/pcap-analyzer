@@ -145,7 +145,7 @@ def _safe_filename_id(analysis_id: str) -> str:
 
 
 def _html_safe_json(payload: Any) -> str:
-    """`<script>` 블록 안에 그대로 심을 수 있는 JSON 문자열.
+    """`<script>` 블록 안에 그대로 심고 `JSON.parse`로 읽을 수 있는 JSON 문자열.
 
     json.dumps는 `<`, `>`, `&`를 이스케이프하지 않는다. structured에는 업로드
     **파일명**처럼 사용자가 정한 문자열이 실리므로(`sources[].name`), 이름에
@@ -156,12 +156,19 @@ def _html_safe_json(payload: Any) -> str:
     U+2028/U+2029도 함께 이스케이프한다 — JSON에선 합법이지만 (ES2019 이전) JS
     소스에서는 줄바꿈으로 취급돼 스크립트를 깨뜨린다.
 
+    NaN과 Infinity는 `JSON.parse`가 거부해 화면 전체가 비므로 null로 바꾼다.
+
     Jinja의 `| tojson`(analysis.html의 다른 삽입부)도 같은 일을 하지만 여기서는
     쓰지 않는다: `default=str`(직렬화 불가 값 방어)과 `ensure_ascii=False`(한글이
     \\uXXXX로 부풀지 않게)가 필요하기 때문이다.
     """
+    try:
+        text = json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)
+    except ValueError:
+        finite = json.loads(json.dumps(payload, default=str), parse_constant=lambda _: None)
+        text = json.dumps(finite, ensure_ascii=False)
     return (
-        json.dumps(payload, ensure_ascii=False, default=str)
+        text
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")

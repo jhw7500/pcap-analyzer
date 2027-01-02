@@ -970,7 +970,7 @@
                     const wrap = document.createElement('div');
                     wrap.className = 'bg-gray-700/30 rounded p-2 border border-gray-700';
                     const head = document.createElement('div');
-                    const startStr = new Date(pk.start * 1000).toISOString().substr(11, 8);
+                    const startStr = new Date(pk.start * 1000).toLocaleTimeString('en-GB');
                     head.className = 'text-xs text-gray-400 mb-1';
                     head.textContent = `Peak ${idx + 1}: ${startStr} ~ +${pk.duration}s, ` +
                         `프레임 ${(pk.total || 0).toLocaleString()}, ` +

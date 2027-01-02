@@ -80,7 +80,7 @@ def _safe_next(url: str) -> str:
     return path + (("?" + parsed.query) if parsed.query else "")
 
 
-def _render(request: Request, next_url: str, error: str = "", typed: dict | None = None):
+def _render(request: Request, next_url: str, error: str = "", typed: dict | None = None, status: int = 403):
     cfg = config.get_all()
     needs_password = bool(config.admin_password())
     readable = config.is_file_readable()
@@ -98,7 +98,7 @@ def _render(request: Request, next_url: str, error: str = "", typed: dict | None
         "can_save": readable and (needs_password or _opened_on_server(request)),
         "local_url": f"http://localhost:{port}/settings",
         "error": error,
-    }, status_code=403 if error else 200)
+    }, status_code=status if error else 200)
 
 
 @router.get("/settings", response_class=HTMLResponse)
@@ -150,6 +150,9 @@ async def save_settings(
     # 빈 프로바이더는 "비활성화", 빈 모델은 기본 모델이라는 뜻이므로 그대로 저장한다.
     if ai_api_key:
         values["ai_api_key"] = ai_api_key
-    for key, value in values.items():
-        config.set_value(key, value)
+    try:
+        config.set_values(values)
+    except OSError:
+        return _render(request, next, "설정 파일에 쓸 수 없어 저장하지 못했습니다. 서버의 config.local.json과 "
+                                      "그 폴더의 쓰기 권한과 디스크 여유를 확인하세요.", values, status=500)
     return RedirectResponse(_safe_next(next), status_code=303)

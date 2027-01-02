@@ -218,6 +218,16 @@ def test_gap_in_one_way_capture_is_shown_beside_the_roaming_but_not_as_loss():
     assert "LOSS" not in line and section.summary == "로밍 1건, 문제 0건"
 
 
+def test_gap_is_shown_even_when_another_ping_was_answered():
+    """응답까지 잡힌 ping만 보고 "손실 없음"으로 끝내면 재지 못한 번호가 사라진다."""
+    one_way = dict(sta_ip="192.0.2.99")
+    frames = (_ping(10, 995.0, 1, **one_way) + _ping(11, 996.0, 2, **one_way) + _ping(12, 1006.0, 12, **one_way)
+              + _ping(20, 1000.5, 1, reply_after=0.01) + _roam(1, 1001.0))
+    [line], section = _impact(frames, True)
+    assert "성공 1, 손실 없음 / 다른 ping은 측정 불가 (요청이나 응답 한쪽만 잡힘, 잡히지 않은 번호 7건)" in line
+    assert section.summary == "로밍 1건, 문제 0건"
+
+
 @pytest.mark.parametrize("with_index", [True, False])
 @pytest.mark.parametrize("noisy, blamed", [(STA1, True), (STA2, False)])
 def test_loss_cause_uses_only_the_pinged_stations_retries(with_index, noisy, blamed):

@@ -77,6 +77,6 @@ async def ai_review(analysis_id: str):
 
     # 리뷰 결과를 분석 파일에 저장
     result["ai_review"] = review_result.get("review", "")
-    path.write_text(json.dumps(result, ensure_ascii=False, default=str), encoding="utf-8")
+    config.write_text_atomic(path, json.dumps(result, ensure_ascii=False, default=str))
 
     return JSONResponse({"review": review_result.get("review", ""), "status": "ok"})
