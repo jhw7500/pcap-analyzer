@@ -19,10 +19,12 @@ loss_pct = (확정 손실 reply_missing + 단방향 seq_gap) / (matched + 그 �
 넣지 않고 fully_unobserved로만 별도 집계한다. (같은 캡처에서 reply만 잡힌 seq=
 request_missing가 다수 존재하는 것이 후자의 직접 증거 — request를 놓쳐도 ping은 정상.)
 """
-from typing import Dict, List, Any, Tuple
+from dataclasses import replace
+from typing import Any, Dict, Iterable, Iterator, List, Tuple
 
 from .models import Frame
-from .detector import mac_name
+from .detector import _is_unicast, mac_name
+from .merge import _format_corrected_timestamp
 
 
 PING_MATCH_WINDOW_SEC = 30.0
@@ -136,6 +138,55 @@ def _detect_gaps(seqs: List[int]) -> List[int]:
     return missing
 
 
+_ECHO_TYPES = ("8", "0")
+_IP_PROTO_ICMP = "1"
+
+
+def split_echoes(frames: Iterable[Frame]) -> Iterator[Frame]:
+    """ICMP echo를 **한 건에 Frame 하나**로 낸다. ping을 세는 곳은 모두 이걸 거친다.
+
+    A-MSDU는 한 프레임에 IP 패킷 여럿을 싣고, tshark는 그 값을 쉼표로 잇는다. 그대로
+    비교하면 "A,A"와 "A"가 다른 흐름이 되고 "8,8"은 요청으로 세지 않아, 비어 보이는
+    번호가 손실로 집계된다. 보통 프레임은 같은 객체를, 묶인 프레임은 echo마다 값을
+    하나씩 가진 사본을 낸다(프레임 번호와 시각은 같다). echo가 아닌 프레임은 건너뛴다.
+    """
+    for f in frames:
+        if not f.icmp_type:
+            continue
+        if "," in f.icmp_type or "," in f.ip_src or "," in f.ip_dst:
+            yield from _split_packed_echoes(f)
+        elif f.icmp_type in _ECHO_TYPES:
+            yield f
+
+
+def _split_packed_echoes(f: Frame) -> Iterator[Frame]:
+    types = f.icmp_type.split(",")
+    # ICMP 오류(3, 11 …)는 원래 ping을 안에 싣고 tshark는 그것까지 잇는다("3,8").
+    # 어느 값이 실제로 오간 ping인지 가릴 수 없으므로 세지 않는다.
+    if any(t not in _ECHO_TYPES for t in types):
+        return
+    owners = _echo_addresses(f, len(types))
+    idents = f.icmp_ident.split(",") if f.icmp_ident else [""] * len(types)
+    seqs = f.icmp_seq.split(",") if f.icmp_seq else [""] * len(types)
+    if owners is None or len(idents) != len(types) or len(seqs) != len(types):
+        return
+    for (src, dst), kind, ident, seq in zip(owners, types, idents, seqs):
+        yield replace(f, ip_src=src, ip_dst=dst, ip_proto=_IP_PROTO_ICMP,
+                      icmp_type=kind, icmp_ident=ident, icmp_seq=seq)
+
+
+def _echo_addresses(f: Frame, count: int) -> List[Tuple[str, str]] | None:
+    """묶인 echo들의 (src, dst). 어느 주소의 ping인지 알 수 없으면 None."""
+    pairs = list(zip(f.ip_src.split(","), f.ip_dst.split(",")))
+    protos = f.ip_proto.split(",")
+    if len(protos) == len(pairs):
+        icmp = [pair for pair, proto in zip(pairs, protos) if proto == _IP_PROTO_ICMP]
+        if len(icmp) == count:
+            return icmp
+    # 순서를 몰라도 주소가 한 쌍뿐이면 답은 하나다.
+    return pairs[:1] * count if len(set(pairs)) == 1 else None
+
+
 def _flow_key_for_request(f: Frame) -> Tuple[str, str, str]:
     return (f.ip_src, f.ip_dst, f.icmp_ident)
 
@@ -143,6 +194,33 @@ def _flow_key_for_request(f: Frame) -> Tuple[str, str, str]:
 def _flow_key_for_reply_swapped(f: Frame) -> Tuple[str, str, str]:
     """reply의 (src,dst,ident)를 swap해서 짝꿍 request 흐름 키로 정규화."""
     return (f.ip_dst, f.ip_src, f.icmp_ident)
+
+
+def flow_stations(
+    frames: Iterable[Frame], roles: Dict[str, Dict[str, Any]]
+) -> Dict[Tuple[str, str, str], set]:
+    """ping 흐름 (요청 src, 요청 dst, ident) → 그 ping을 실어 나른 STA의 MAC 집합.
+
+    ping 결과를 로밍과 이을 때 쓴다. STA끼리의 ping은 AP가 중계하고 둘째 구간은
+    재전송으로 접히므로, 요청 프레임 하나만 보면 받는 쪽 STA가 빠진다.
+    """
+    stations: Dict[Tuple[str, str, str], set] = {}
+    for f in split_echoes(frames):
+        flow = _flow_key_for_request(f) if f.is_icmp_request else _flow_key_for_reply_swapped(f)
+        stations.setdefault(flow, set()).update(
+            mac for mac in (f.ta, f.ra)
+            if mac != f.bssid and _is_unicast(mac)
+            and roles.get(mac, {}).get("role") != "AP"
+        )
+    return stations
+
+
+def entry_flow(entry: Dict[str, Any]) -> Tuple[str, str, str]:
+    """ping 목록 항목(pairs·losses·observations)의 흐름 키 — flow_stations와 같은 방향."""
+    src, dst = entry.get("src") or "", entry.get("dst") or ""
+    if entry.get("status") == OBSERVED_STATUS and entry.get("direction") == "reply":
+        src, dst = dst, src
+    return (src, dst, entry.get("ident") or "")
 
 
 #: full_list entry의 `status` 어휘 — **생성부와 파생부가 함께 쓰는 단일 정의**.
@@ -216,7 +294,7 @@ def build_ping_matches(
     seen_req: Dict[Tuple[Tuple[str, str, str], str], float] = {}
     seen_reply: Dict[Tuple[Tuple[str, str, str], str], float] = {}
 
-    for f in frames:
+    for f in split_echoes(frames):
         if f.is_icmp_request:
             req_total_raw += 1
             if f.retry:
@@ -489,31 +567,42 @@ def _record_phantom_loss(
 ) -> None:
     """seq gap으로 추정된 손실을 가상 entry로 기록.
 
-    실제 frame이 없으므로 직전 frame의 메타데이터를 빌려서 추정 epoch을 채운다.
+    실제 frame이 없으므로 직전 frame의 메타데이터를 빌리고, 시각은 앞뒤 번호가 관측된
+    시각 사이를 번호 비율로 나눠 추정한다. 직전 시각에 몰아 두면 긴 끊김이 한순간의
+    손실이 되어 그 사이에 일어난 로밍과 겹치지 않는다.
     """
     if not nearby_frames:
         return
-    # 직전 seq의 frame을 찾는다 (시간 추정용)
+    # 빈칸 바로 앞뒤 seq의 frame을 찾는다
     anchor = nearby_frames[0]
-    best_diff = None
+    following = None
+    best_diff = next_diff = None
     for f in nearby_frames:
         seq_n = _seq_int(f.icmp_seq)
-        if seq_n is None or seq_n >= missing_seq:
+        if seq_n is None or seq_n == missing_seq:
             continue
         diff = missing_seq - seq_n
-        if best_diff is None or diff < best_diff:
+        if diff > 0 and (best_diff is None or diff < best_diff):
             best_diff = diff
             anchor = f
+        elif diff < 0 and (next_diff is None or -diff < next_diff):
+            next_diff = -diff
+            following = f
+    estimated = anchor
+    epoch = anchor.epoch
+    if best_diff and next_diff and following is not None and following.epoch > epoch:
+        epoch += (following.epoch - epoch) * best_diff / (best_diff + next_diff)
+        estimated = replace(anchor, timestamp=_format_corrected_timestamp(epoch))
     entry = {
         "seq": str(missing_seq),
         "status": LOSS_GAP_STATUS,
-        "epoch": anchor.epoch,
+        "epoch": epoch,
         "rtt_ms": None,
         "req_num": None,
         # 추정 손실은 실제 손실 프레임이 없으므로, 시간 근거가 된 anchor 프레임
         # 번호를 남겨 증거 소싱(ping_loss_evidence)이 frame_ref로 쓸 수 있게 한다.
         "anchor_num": anchor.number,
-        "req_time": anchor.time_short,
+        "req_time": estimated.time_short,
         "reply_num": None,
         "reply_time": None,
         "src": anchor.ip_src if direction == "request" else anchor.ip_dst,

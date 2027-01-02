@@ -1151,9 +1151,9 @@
                     // 유지 쪽)는 `p.epoch < cutoff`다 — `<=`였다면 knife-edge
                     // (p.epoch === cutoff)에서 유선은 배제하는데 무선은 유지해
                     // 다시 어긋난다. loss_gap의 epoch는 실손실 프레임이 없어
-                    // 근접 anchor 프레임(ping_matching._record_phantom_loss)의
-                    // 시각을 빌린 근사값이다 — reply-only 흐름(gap_direction ===
-                    // 'reply')에서는 그 anchor가 request가 아니라 reply 프레임일
+                    // 앞뒤로 관측된 프레임(ping_matching._record_phantom_loss)의
+                    // 시각 사이를 나눈 근사값이다 — reply-only 흐름(gap_direction ===
+                    // 'reply')에서는 그 앞뒤가 request가 아니라 reply 프레임일
                     // 수 있어, 유선 Exchange.time(항상 요청 시각)과 정확히
                     // 같은 기준이 아닐 수 있다(근사 비교로 감수).
                     if (typeof gt.boundary_cutoff_epoch !== 'number') return true;

@@ -719,3 +719,17 @@ def test_broadcast_deauth_omitted_when_sta_has_no_bssid_anywhere():
     assert c["issue"]["severity"] == "medium"
     assert "이상 징후 없음" in c["issue"]["msg"]
     assert 2 not in c["refs"]
+
+
+@pytest.mark.parametrize("roaming", [True, False])
+@pytest.mark.parametrize("method, certain", [("icmp", True), ("none", False), (None, True)])
+def test_unaligned_clock_weakens_the_comparison(roaming, method, certain):
+    """시계를 못 맞췄으면 대조 결과를 확정처럼 말하지 않는다. 키가 없으면(옛 결과) 그대로."""
+    gt = dict(GT) if method is None else dict(GT, clock_offset={"method": method})
+    frames = [_ping_anchor(number=2, epoch=1005.5)]
+    if roaming:
+        frames.append(make_frame(number=1, epoch=1005.0, subtype="11"))
+    [issue] = [c["issue"] for c in _ground_truth_issue_candidates(gt, frames)]
+
+    assert ("시계 차이 미확인" not in issue["msg"]) is certain
+    assert issue["severity"] == ("high" if roaming and certain else "medium")

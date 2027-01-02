@@ -2,18 +2,30 @@
 
 from typing import Any, Dict, List
 from ..models import Frame, AnalysisSection
-from ..ping_matching import build_ping_matches, find_time_streaks
+from ..indexer import roaming_concerns
+from ..ping_matching import (
+    build_ping_matches,
+    find_time_streaks,
+    flow_stations,
+    split_echoes,
+)
 from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM
 
 
 def _find_losses(frames: List[Frame], roles: Dict[str, Dict[str, Any]]) -> List[Frame]:
     ping = build_ping_matches(frames, roles)
-    req_by_num = {f.number: f for f in frames}
+    # 한 프레임에 ping이 여럿, 번호가 같은 다른 흐름까지 묶일 수 있어 흐름도 키에 넣는다.
+    requests = {
+        (f.number, f.ip_src, f.ip_dst, f.icmp_ident, f.icmp_seq): f
+        for f in split_echoes(frames) if f.is_icmp_request
+    }
     losses: List[Frame] = []
     for item in ping.get("losses", []):
-        req_num = item.get("req_num")
-        if req_num in req_by_num:
-            losses.append(req_by_num[req_num])
+        req = requests.get(tuple(
+            item.get(k) for k in ("req_num", "src", "dst", "ident", "seq")
+        ))
+        if req is not None:
+            losses.append(req)
     return losses
 
 
@@ -23,24 +35,31 @@ def _diagnose_loss(
     index=None,
     frames=None,
     window: float = 1.0,
+    stations=None,
 ) -> Dict[str, Any]:
+    """stations: 이 ping을 나른 STA의 MAC. 주면 그 STA의 로밍·재전송·신호만 원인으로 본다."""
     t = loss_frame.epoch
 
     if index:
         before_f, after_f = index.frames_in_window(t, window, window)
         nearby = before_f + after_f
-        roaming_nearby = index.nearest_roaming(t, max_gap=5.0)
+        roaming_nearby = index.nearest_roaming(
+            t, max_gap=5.0, stations=stations, bssid=loss_frame.bssid
+        )
     else:
         source_frames = frames or []
         nearby = [f for f in source_frames if t - window <= f.epoch <= t + window]
         roaming_nearby = None
         for f in source_frames:
-            if f.is_roaming_related and f.subtype in ("11", "0", "2"):
+            if (f.is_roaming_related and f.subtype in ("11", "0", "2")
+                    and roaming_concerns(f, stations, loss_frame.bssid)):
                 gap = abs(f.epoch - t)
                 if gap < 5:
                     if roaming_nearby is None or gap < abs(roaming_nearby.epoch - t):
                         roaming_nearby = f
 
+    if stations is not None:
+        nearby = [f for f in nearby if f.ta in stations or f.ra in stations]
     retry_count = sum(1 for f in nearby if f.retry)
     total = len(nearby)
     retry_pct = retry_count * 100.0 / total if total else 0
@@ -95,8 +114,12 @@ def analyze(
     lines.append("-" * 100)
 
     cause_counts = {}
+    stations = flow_stations(frames, roles)
     for i, req in enumerate(losses):
-        diag = _diagnose_loss(req, roles, index=index, frames=frames)
+        diag = _diagnose_loss(
+            req, roles, index=index, frames=frames,
+            stations=stations.get((req.ip_src, req.ip_dst, req.icmp_ident)) or None,
+        )
         cause_key = diag["cause"].split("(")[0].strip()
         cause_counts[cause_key] = cause_counts.get(cause_key, 0) + 1
 

@@ -382,3 +382,15 @@ def test_same_source_burst_bucket_bounded():
     key = _dedup_key(frames[0])
     assert index.bucket_len(key) <= MERGE_MAX_LIVE_GROUPS
     assert len(index.all_groups) == 500  # 전부 같은 소스라 dedup 없이 새 group
+
+
+def test_merge_fills_ip_proto_with_the_addresses_it_orders():
+    """ip_proto는 ip_src/ip_dst의 순서를 설명하므로 주소와 함께 채워져야 한다."""
+    from analyzer.core.merge import _merge_decoded_fields
+    from tests.conftest import make_frame
+
+    rep = make_frame(number=1, epoch=1000.0)
+    full = make_frame(number=1, epoch=1000.0, ip_src="10.0.0.3,10.0.0.1",
+                      ip_dst="10.0.0.2,10.0.0.2", ip_proto="6,1", icmp_type="8")
+    _merge_decoded_fields(rep, full)
+    assert (rep.ip_src, rep.ip_proto) == ("10.0.0.3,10.0.0.1", "6,1")

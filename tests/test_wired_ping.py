@@ -9,6 +9,7 @@ import pytest
 
 from analyzer.core import exping, wired_ping
 from analyzer.core.exping import Exchange
+from tests.conftest import make_frame
 
 #: 실경로(real capinfos subprocess) 테스트용 — scapy로 합성된 deterministic pcap.
 #: 생성 스크립트(tests/fixtures/generate_sample_basic.py)의 BASE_EPOCH=1700000000.0
@@ -1046,3 +1047,137 @@ class TestWarningsOutContract:
             "x.pcapng", tshark_path=_fake_tshark(tmp_path, _BODY_OK))
         used, basis = _loss_for_judgment({"ground_truth": gt}, 7.5, True)
         assert basis == "wired_gt" and used == gt["loss_pct"]
+
+
+# --- 유선 시계를 무선에 맞추기 -------------------------------------------------
+
+PC, STA_IP = "10.0.0.1", "10.0.0.2"
+T0 = 1_700_000_000.0
+
+
+def _session(count=20, lost=(), gap=0.5):
+    """무선 시계 기준 ping 세션: [(요청 시각, seq, 응답 여부)]."""
+    return [(T0 + i * gap, i + 1, (i + 1) not in lost) for i in range(count)]
+
+
+def _wired_tshark(tmp_path, session, clock_error):
+    """유선 캡처 — 시계가 clock_error초 빠르다(무선 시각 = 유선 시각 - clock_error)."""
+    rows = []
+    for t, seq, answered in session:
+        rows.append((t + clock_error, PC, STA_IP, "8", seq))
+        if answered:
+            rows.append((t + clock_error + 0.004, STA_IP, PC, "0", seq))
+    tsv = tmp_path / "wired.tsv"
+    tsv.write_text("".join(f"{t:.6f}\t{a}\t{b}\t{k}\t7\t{q}\t\n" for t, a, b, k, q in rows))
+    return _fake_tshark(tmp_path, f"cat '{tsv}'\n")
+
+
+def _air_frames(session, *, kinds=("8", "0"), retries=0):
+    """같은 세션을 무선 모니터가 본 프레임."""
+    out = []
+    for t, seq, answered in session:
+        common = dict(icmp_ident="7", icmp_seq=str(seq))
+        if "8" in kinds:
+            for r in range(1 + retries):
+                out.append(make_frame(number=len(out) + 1, epoch=t + 0.001 + r * 0.05,
+                                      ip_src=PC, ip_dst=STA_IP, icmp_type="8", **common))
+        if "0" in kinds and answered:
+            out.append(make_frame(number=len(out) + 1, epoch=t + 0.003,
+                                  ip_src=STA_IP, ip_dst=PC, icmp_type="0", **common))
+    return out
+
+
+def _gt(tmp_path, session, clock_error, frames, **kw):
+    return wired_ping.build_ground_truth(
+        "x.pcapng", tshark_path=_wired_tshark(tmp_path, session, clock_error),
+        wireless_frames=frames, **kw)
+
+
+@pytest.mark.parametrize("clock_error", [-184.0, 1.58, 32_400.0])
+def test_wired_times_move_to_the_wireless_clock(tmp_path, clock_error):
+    session = _session(lost={8, 9})
+    gt = _gt(tmp_path, session, clock_error, _air_frames(session))
+
+    assert gt["clock_offset"]["offset_sec"] == pytest.approx(-clock_error, abs=0.005)
+    assert gt["clock_offset"]["method"] == "icmp"
+    assert gt["clock_offset"]["pairs"] == 38
+    lost_at = [session[7][0], session[8][0]]
+    assert gt["ng_epochs"] == pytest.approx(lost_at, abs=0.005)
+    assert gt["streaks"][0]["start_epoch"] == pytest.approx(lost_at[0], abs=0.005)
+    assert gt["exchanges"][0]["epoch"] == pytest.approx(T0, abs=0.005)
+    assert gt["ng"] == 2
+
+
+def test_time_filter_selects_by_the_wireless_clock(tmp_path):
+    """무선과 같은 구간을 비교하려면 구간을 자르기 전에 시계를 맞춰야 한다."""
+    session = _session(count=40)
+    stamp = dt.datetime.fromtimestamp(T0 + 10).strftime("%Y-%m-%d %H:%M:%S")
+    gt = _gt(tmp_path, session, 184.0, _air_frames(session), time_start=stamp)
+
+    assert "error" not in gt, gt
+    assert gt["total"] == 20
+    assert gt["exchanges"][0]["epoch"] == pytest.approx(T0 + 10, abs=0.005)
+
+
+@pytest.mark.parametrize("clock_error", [-184.0, 184.0])
+def test_capture_end_moves_with_the_clock(tmp_path, monkeypatch, clock_error):
+    """캡처 끝도 유선 시계다 — 안 옮기면 진짜 손실을 꼬리로 지우거나 꼬리를 손실로 센다."""
+    session = _session(lost={8, 20})
+    wired_end = session[-1][0] + clock_error + 0.2  # 20번 응답을 기다리기 전에 끝난 캡처
+    monkeypatch.setattr(wired_ping, "_detect_capture_end", lambda *a: wired_end)
+    gt = _gt(tmp_path, session, clock_error, _air_frames(session))
+
+    assert gt["ng"] == 1 and gt["trailing_dropped"] == 1
+    assert gt["ng_epochs"] == pytest.approx([session[7][0]], abs=0.005)
+
+
+def test_one_direction_on_air_is_enough(tmp_path):
+    session = _session()
+    gt = _gt(tmp_path, session, 184.0, _air_frames(session, kinds=("0",)))
+    assert gt["clock_offset"]["offset_sec"] == pytest.approx(-184.0, abs=0.005)
+
+
+def test_retransmissions_do_not_bias_the_offset(tmp_path):
+    session = _session()
+    gt = _gt(tmp_path, session, 184.0, _air_frames(session, kinds=("8",), retries=6))
+    assert gt["clock_offset"]["offset_sec"] == pytest.approx(-184.0, abs=0.005)
+    assert gt["clock_offset"]["pairs"] == 20
+
+
+def test_repeated_sequence_numbers_do_not_confuse_the_offset(tmp_path):
+    """seq는 65536에서 되돌고 ping을 다시 켜면 1부터다 — 같은 번호가 두 번 나온다."""
+    first = _session()
+    again = [(t + 100.0, seq, ok) for t, seq, ok in first]
+    gt = _gt(tmp_path, first + again, 184.0, _air_frames(first + again))
+    assert gt["clock_offset"]["offset_sec"] == pytest.approx(-184.0, abs=0.005)
+
+
+def test_too_few_common_pings_leave_the_clock_and_warn(tmp_path):
+    session = _session()
+    gt = _gt(tmp_path, session, 184.0, _air_frames(session[:4]))
+
+    assert gt["clock_offset"]["method"] == "none"
+    assert gt["clock_offset"]["offset_sec"] == 0.0
+    assert gt["exchanges"][0]["epoch"] == pytest.approx(T0 + 184.0)
+    assert any("시계" in w for w in gt["warnings"])
+
+
+def test_another_sessions_capture_is_not_aligned(tmp_path):
+    """다른 시험의 파일도 번호는 겹친다. 시차가 한 값으로 모이지 않으면 맞추지 않는다."""
+    wired = _session(count=60, gap=0.5)
+    other = [(t + 3600 + i * 0.1, seq, ok) for i, (t, seq, ok) in enumerate(wired)]
+    gt = _gt(tmp_path, wired, 0.0, _air_frames(other))
+
+    assert gt["clock_offset"]["method"] == "none"
+    assert gt["exchanges"][0]["epoch"] == pytest.approx(T0)
+    assert any("시계" in w for w in gt["warnings"])
+
+
+def test_large_correction_is_announced_and_small_one_is_not(tmp_path):
+    session = _session()
+    moved = _gt(tmp_path, session, 184.0, _air_frames(session))
+    assert any("184" in w and "시계" in w for w in moved["warnings"]), moved["warnings"]
+    # ping 20건의 요청과 응답을 따로 센 수다 — ping 수로 읽히면 안 된다.
+    assert any("요청·응답 40건" in w for w in moved["warnings"]), moved["warnings"]
+    synced = _gt(tmp_path, session, 0.0, _air_frames(session))
+    assert not any("시계" in w for w in synced["warnings"]), synced["warnings"]

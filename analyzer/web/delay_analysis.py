@@ -1,8 +1,8 @@
 """통신 지연 패턴 분석 모듈 — ping RTT/loss 데이터에서 지연 구간을 탐지한다."""
 import math
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ..core.ping_matching import ping_losses, ping_pairs
+from ..core.ping_matching import entry_flow, ping_losses, ping_pairs
 
 
 def _moving_avg_std(values: List[float], window: int = 10):
@@ -26,13 +26,16 @@ def _find_cause(
     end_epoch: float,
     roaming_sequences: List[Dict],
     per_second_timeline: List[Dict],
+    stations: Optional[Set[str]] = None,
 ) -> str:
-    """지연 구간의 원인을 추정한다."""
+    """지연 구간의 원인을 추정한다. stations를 주면 그 STA의 로밍만 후보로 본다."""
     # 로밍 이벤트가 2초 이내에 있는지 확인.
     # auth_epoch은 그 로밍의 Auth가 캡처에 없으면 None이다(gap 측정 불가) —
     # 그래도 **Assoc 시각은 항상 알므로** 그걸로 폴백해야 로밍이 원인 후보에서
     # 통째로 빠지지 않는다. (None을 그대로 빼면 TypeError로 분석이 죽는다.)
     for seq in roaming_sequences:
+        if stations is not None and seq.get("sta") not in stations:
+            continue
         roam_epoch = seq.get("auth_epoch")
         if not isinstance(roam_epoch, (int, float)):
             roam_epoch = seq.get("assoc_epoch")
@@ -62,8 +65,12 @@ def analyze_delays(
     ping_data: Dict[str, Any],
     roaming_data: Dict[str, Any],
     per_second_data: Dict[str, Any],
+    stations_by_flow: Optional[Dict[Tuple[str, str, str], Set[str]]] = None,
 ) -> Dict[str, Any]:
     """ping 데이터에서 지연 구간(delay zone)을 탐지한다.
+
+    stations_by_flow(ping_matching.flow_stations)를 주면 구간의 원인을 그 ping을 나른
+    STA의 로밍에서만 찾는다. 구간에 STA를 모르는 ping이 섞이면 가리지 않는다.
 
     Returns:
         {"delay_zones": [...], "summary": {...}}
@@ -94,6 +101,7 @@ def analyze_delays(
                     "rtt_ms": rtt,
                     "avg_ms": avg,
                     "type": "high_rtt",
+                    "flow": entry_flow(pair),
                 })
 
     # loss 포인트 추가
@@ -103,6 +111,7 @@ def analyze_delays(
             "epoch": loss["epoch"],
             "rtt_ms": None,
             "type": "loss",
+            "flow": entry_flow(loss),
         })
 
     # 모든 이상 포인트 시간순 정렬
@@ -132,9 +141,11 @@ def analyze_delays(
         rtt_vals = [p["rtt_ms"] for p in group if p["rtt_ms"] is not None]
         avg_rtt = round(sum(rtt_vals) / len(rtt_vals), 2) if rtt_vals else None
 
+        per_ping = [(stations_by_flow or {}).get(p["flow"]) for p in group]
         cause = _find_cause(
             start_epoch, end_epoch,
             roaming_sequences, per_second_timeline,
+            stations=set().union(*per_ping) if all(per_ping) else None,
         )
 
         delay_zones.append({

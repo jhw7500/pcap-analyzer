@@ -8,7 +8,7 @@ from analyzer.web.evidence import (
     mcs_hotspot_evidence,
     network_legacy_evidence,
 )
-from tests.conftest import make_frame, SAMPLE_ROLES, STA1, AP1
+from tests.conftest import make_frame, SAMPLE_ROLES, STA1, STA2, AP1
 
 
 class TestAnalyzeDelays:
@@ -54,6 +54,27 @@ class TestAnalyzeDelays:
         zones = result["delay_zones"]
         if zones:
             assert zones[0]["cause"] == "roaming"
+
+    FLOW = ("10.0.0.9", "10.0.0.1", "1")
+
+    def _loss_zone_cause(self, roamer, stations):
+        src, dst, ident = self.FLOW
+        losses = [{"epoch": 1010.0, "src": src, "dst": dst, "ident": ident}]
+        roaming = {"sequences": [{"auth_epoch": 1010.5, "sta": roamer}]}
+        result = analyze_delays(
+            {"pairs": [], "losses": losses}, roaming, {"timeline": []},
+            stations_by_flow=stations,
+        )
+        return result["delay_zones"][0]["cause"]
+
+    def test_other_stations_roaming_is_not_the_cause(self):
+        stations = {self.FLOW: {STA1}}
+        assert self._loss_zone_cause(STA1, stations) == "roaming"
+        assert self._loss_zone_cause(STA2, stations) == "unknown"
+
+    def test_unknown_station_keeps_every_roaming_as_candidate(self):
+        """어느 장치의 ping인지 모르면 걸러낼 근거가 없다."""
+        assert self._loss_zone_cause(STA2, {}) == "roaming"
 
 
 class TestDetectAnomalies:

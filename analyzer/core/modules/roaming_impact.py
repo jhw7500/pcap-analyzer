@@ -1,7 +1,19 @@
 """9. 로밍 전후 영향 분석 — canonical 로밍의 retry/RSSI/ping 변화를 측정."""
-from typing import List, Dict
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
+from typing import Any, Dict, List
 from ..models import Frame, AnalysisSection
 from ..detector import mac_name
+from ..ping_matching import (
+    DEFAULT_REPLY_TIMEOUT_SEC,
+    LATE_STATUS,
+    LOSS_STATUSES,
+    OBSERVED_STATUS,
+    PAIRED_STATUSES,
+    build_ping_matches,
+    entry_flow,
+    flow_stations,
+)
 from .roaming import pair_roaming_sequences
 
 WINDOW_SEC = 3
@@ -44,6 +56,36 @@ def _calc_stats(flist):
     }
 
 
+def _pings_by_station(
+    frames: List[Frame], roles: Dict, reply_timeout_sec: float,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """STA별 ping 판정 목록(시간순). 짝짓기 규칙은 ping 섹션과 같은 것을 쓴다.
+
+    예전에는 여기서 (src, dst)만으로 따로 짝지어, 잃은 요청 다음에 온 요청이 앞의
+    손실을 덮어써 연속 손실이 "손실 없음"으로 나왔다.
+    """
+    stations = flow_stations(frames, roles)
+    ping = build_ping_matches(frames, roles, reply_timeout_sec=reply_timeout_sec)
+    by_station: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for entry in sorted(ping["full_list"] + ping["observations"], key=lambda e: e["epoch"]):
+        for sta in stations.get(entry_flow(entry), ()):
+            by_station[sta].append(entry)
+    return by_station
+
+
+def _ping_text(entries: List[Dict[str, Any]]) -> tuple[str, bool]:
+    """로밍 전후 ping 한 줄과, 문제로 볼지 여부."""
+    status = Counter(e["status"] for e in entries)
+    lost = sum(status[s] for s in LOSS_STATUSES)
+    answered = sum(status[s] for s in PAIRED_STATUSES)
+    late = status[LATE_STATUS]
+    if not lost and not answered and status[OBSERVED_STATUS]:
+        return "측정 불가 (요청이나 응답 한쪽만 잡힘)", False
+    late_text = f" (지연 응답 {late}건)" if late else ""
+    loss_text = f"LOSS {lost}건 ★" if lost else "손실 없음"
+    return f"성공 {answered}{late_text}, {loss_text}", bool(lost or late)
+
+
 def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines = []
     events = _find_roaming_events(frames, roles)
@@ -54,6 +96,14 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
 
     lines.append(f"총 {len(events)}건의 로밍 이벤트 (전후 {WINDOW_SEC}초 분석)")
     lines.append("")
+
+    reply_timeout_sec = DEFAULT_REPLY_TIMEOUT_SEC
+    if index is not None:
+        reply_timeout_sec = index.analysis_context.get(
+            "ping_timeout_sec", DEFAULT_REPLY_TIMEOUT_SEC
+        )
+    pings = _pings_by_station(frames, roles, reply_timeout_sec)
+    ping_epochs = {sta: [e["epoch"] for e in entries] for sta, entries in pings.items()}
 
     problem_count = 0
     for i, ev in enumerate(events):
@@ -75,21 +125,13 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         b = _calc_stats(before_f)
         a = _calc_stats(after_f)
 
-        # ping 체크 (전후 윈도우 내에서만)
-        window_frames = before_f + after_f
-        ping_req = {}
-        ping_matched = 0
-        for f in window_frames:
-            if f.is_icmp_request and not f.retry:
-                ping_req[(f.ip_src, f.ip_dst)] = f
-            elif f.is_icmp_reply:
-                key = (f.ip_dst, f.ip_src)
-                if key in ping_req:
-                    del ping_req[key]
-                    ping_matched += 1
-        ping_lost = len(ping_req)
+        # ping 체크 (전후 윈도우 안에 보낸 것만)
+        epochs = ping_epochs.get(ev["sta"], [])
+        ping_text, ping_problem = _ping_text(pings.get(ev["sta"], [])[
+            bisect_left(epochs, ev["epoch"] - WINDOW_SEC):
+            bisect_right(epochs, ev["epoch"] + WINDOW_SEC)])
 
-        has_problem = (a["retry_pct"] > 50 or ping_lost > 0)
+        has_problem = (a["retry_pct"] > 50 or ping_problem)
         if has_problem:
             problem_count += 1
 
@@ -122,8 +164,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
         else:
             lines.append(f"  ├─ 후 {WINDOW_SEC}초: 프레임 없음")
 
-        loss_str = f"LOSS {ping_lost}건 ★" if ping_lost else "손실 없음"
-        lines.append(f"  └─ Ping: 성공 {ping_matched}, {loss_str}")
+        lines.append(f"  └─ Ping: {ping_text}")
         lines.append("")
 
     summary = f"로밍 {len(events)}건, 문제 {problem_count}건"
