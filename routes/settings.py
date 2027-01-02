@@ -90,6 +90,7 @@ def _render(request: Request, next_url: str, error: str = "", typed: dict | None
         "config": {**cfg, **(typed or {})},
         "ai_api_key_hint": config.mask_secret(cfg.get("ai_api_key", "")),
         "offline_assets": config.is_offline_assets(),
+        "default_max_upload_mb": config.DEFAULT_MAX_UPLOAD_SIZE // (1024 * 1024),
         "current_max_upload_mb": config.max_upload_size() // (1024 * 1024),
         "env_max_upload_mb": os.environ.get("PCAP_MAX_UPLOAD_MB", "").strip(),
         "next_url": _safe_next(next_url),
@@ -97,7 +98,8 @@ def _render(request: Request, next_url: str, error: str = "", typed: dict | None
         "readable": readable,
         "can_save": readable and (needs_password or _opened_on_server(request)),
         "local_url": f"http://localhost:{port}/settings",
-        "error": error,
+        # 키 칸은 비어서 다시 나온다 — 저장하지 못한 이유가 무엇이든 새 키는 남지 않는다.
+        "error": error and f"{error} API 키를 새로 적었다면 다시 적어 주세요.",
     }, status_code=status if error else 200)
 
 
@@ -140,8 +142,7 @@ async def save_settings(
     expected = config.admin_password()
     if expected:
         if not await _password_matches(request, admin_password, expected):
-            return _render(request, next, "관리자 비밀번호가 맞지 않아 저장하지 않았습니다. "
-                                          "API 키를 새로 적었다면 다시 적어 주세요.", values)
+            return _render(request, next, "관리자 비밀번호가 맞지 않아 저장하지 않았습니다.", values)
     elif not _opened_on_server(request):
         return _render(request, next, "이 화면에서는 설정을 바꿀 수 없어 저장하지 않았습니다.", values)
 

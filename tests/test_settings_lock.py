@@ -180,6 +180,7 @@ class TestUnreadableSettingsFile:
         web = TestClient(app, base_url=SERVER, client=LOCAL)
         resp = web.post("/settings", data={**FORM, "admin_password": password or ""}, follow_redirects=False)
         assert resp.status_code == 403 and "설정 파일을 읽을 수 없어" in resp.text
+        assert "API 키를 새로 적었다면 다시 적어 주세요." in resp.text
         assert config_file.read_bytes() == broken
 
     def test_page_says_so(self):

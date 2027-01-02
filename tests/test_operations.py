@@ -206,6 +206,7 @@ class TestInterruptedSave:
         server_pc = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 50000))
         resp = server_pc.post("/settings", data={"ai_provider": "claude", "ai_model": "new"})
         assert resp.status_code == 500 and "설정 파일에 쓸 수 없어" in resp.text
+        assert "API 키를 새로 적었다면 다시 적어 주세요." in resp.text
         assert config_file.read_text(encoding="utf-8") == before
 
     def test_settings_are_saved_all_at_once(self, config_file, monkeypatch):

@@ -22,7 +22,7 @@ FastAPI 라우트 핸들러. pcap 업로드/분석 실행(스트리밍 + magic b
 - 모든 라우터는 `app.py`에서 `include_router()`로 등록.
 - `upload.py`의 분석은 `asyncio.run_in_executor`로 백그라운드 스레드에서 실행. `threading.Event`가 tshark 프로세스 kill까지 전파됨.
 - 분석 결과 JSON은 `data/analyses/{id}.json`에 저장. 조회/삭제 시 반드시 `config.safe_analysis_path(id)`로 경로 검증.
-- 파일 업로드: `_UPLOAD_CHUNK_SIZE=1MB` 스트리밍, 상한 `config.MAX_UPLOAD_SIZE`(200MB), 확장자 + 첫 청크 magic byte 검증.
+- 파일 업로드: `_UPLOAD_CHUNK_SIZE=1MB` 스트리밍, 상한 `config.max_upload_size()`(기본 1GB), 확장자 + 첫 청크 magic byte 검증.
 - 에러 응답은 `analyzer.errors.error_payload(ErrorCode.XXX)`로 `{error, code, hint}` 3필드 반환. 하드코딩 금지.
 
 ### Common Patterns

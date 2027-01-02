@@ -10,6 +10,7 @@ import time
 import importlib
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from .models import Frame as FrameType
@@ -180,6 +181,16 @@ def _filter_unsupported_fields(tshark_path: str) -> tuple:
     return used, dropped, dropped_indices
 
 
+def encode_wpa_field(value: str) -> str:
+    """tshark `uat:80211_keys` 의 `wpa-pwd` 레코드에 넣을 수 있게 퍼센트 인코딩한다.
+
+    tshark 는 이 필드를 퍼센트 디코딩한 뒤 `passphrase:ssid` 로 쪼갠다. 그대로 넣으면
+    `:` 와 한글은 오류가 되고, `"` 는 레코드를 끊으며, `%` 와 역슬래시, 맨 앞뒤 공백은
+    오류도 없이 다른 키가 될 수 있다(4.4.9 실측). 영문자·숫자와 `_.-~` 만 남기고 모두 바꾼다.
+    """
+    return quote(value, safe="")
+
+
 def build_tshark_cmd(
     pcap_path: str,
     wpa_passphrase: str = "",
@@ -197,7 +208,7 @@ def build_tshark_cmd(
         cmd.extend(["-e", field])
 
     if wpa_passphrase and ssid:
-        wpa_key = f"{wpa_passphrase}:{ssid}"
+        wpa_key = f"{encode_wpa_field(wpa_passphrase)}:{encode_wpa_field(ssid)}"
         cmd.extend(
             [
                 "-o",

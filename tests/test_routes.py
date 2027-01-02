@@ -2,6 +2,7 @@
 
 from fastapi.testclient import TestClient
 
+import config
 from app import app
 
 client = TestClient(app)
@@ -23,6 +24,13 @@ class TestSettingsPage:
         resp = client.get("/settings")
         assert resp.status_code == 200
         assert "tshark" in resp.text.lower()
+        assert "다시 적어 주세요" not in resp.text  # 저장하지 못했을 때만 나오는 안내다
+
+    def test_default_upload_size_is_the_real_one(self, monkeypatch):
+        for size_mb in (config.DEFAULT_MAX_UPLOAD_SIZE // 1024 ** 2, 300):
+            monkeypatch.setattr(config, "DEFAULT_MAX_UPLOAD_SIZE", size_mb * 1024 ** 2)
+            page = client.get("/settings").text
+            assert f"비우면 기본 {size_mb}MB" in page and f'placeholder="{size_mb}"' in page
 
 
 class TestProgressAPI:
