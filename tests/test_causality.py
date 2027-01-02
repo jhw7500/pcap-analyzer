@@ -509,3 +509,64 @@ def test_attach_network_signals_any_member_overlap_with_one_member():
     _attach_network_signals(clusters, net_signals)
     types = {s["signal_type"] for s in clusters[0]}
     assert SIG_HIGH_LOSS in types
+
+
+# ── 시간이 실제로 맞을 때만 묶는다 ─────────────────────────────────────────
+
+def _net(stype, start, end, **extra):
+    return {**_make_issue(stype, start, end, [9]), "category": "네트워크", **extra}
+
+
+def test_signals_that_span_the_capture_are_not_tied():
+    """캡처 내내 이어진 신호는 모든 것과 겹친다 — 겹쳤다는 사실이 아무것도 말해 주지 않는다."""
+    whole = [_make_issue(t, 0, 7200, [1]) for t in ("mcs_hotspot", "frequent_roaming", "signal_cliff")]
+    diag = _diag([("STA1", "AA", [*whole, _make_issue(SIG_HIGH_RETRY, 102, 108, [2])])])
+    diag["issues"] = [_net("legacy_heavy", 0, 7200), _net("delay_zone", 5, 7100)]
+    assert build_correlations(diag) == []
+
+
+def test_signals_within_a_minute_are_tied_and_longer_ones_are_not():
+    for length, tied in ((60, 1), (61, 0)):
+        diag = _diag([("STA1", "AA", [_make_issue(SIG_WEAK_RSSI, 100, 100 + length, [1]),
+                                      _make_issue(SIG_HIGH_RETRY, 102, 108, [2])])])
+        assert len(build_correlations(diag)) == tied
+
+
+def test_short_capture_is_not_tied_by_signals_that_span_it():
+    """24초짜리 캡처에서는 캡처 전체에 걸친 신호도 1분보다 짧다."""
+    diag = _diag([("STA1", "AA", [_make_issue(SIG_HIGH_RETRY, 100, 109, [1])])])
+    diag["issues"] = [_net("legacy_heavy", 100, 124)]
+    assert build_correlations(diag, capture_sec=24) == []
+    # 절반 이하만 차지하는 신호끼리는 짧은 캡처에서도 묶는다.
+    diag["issues"] = [_net("anomaly", 100, 112)]
+    assert len(build_correlations(diag, capture_sec=24)) == 1
+
+
+def test_network_totals_are_not_blamed_on_one_station():
+    """네트워크 전체의 재시도율과 느린 로밍에는 다른 장치의 몫이 섞여 있다."""
+    for total in (SIG_SLOW_ROAMING, SIG_HIGH_RETRY):
+        diag = _diag([("STA1", "AA", [_make_issue(SIG_WEAK_RSSI, 100, 110, [1])])])
+        diag["issues"] = [_net(total, 100, 110)]
+        assert build_correlations(diag) == []
+
+
+def test_loss_of_another_station_is_not_attached():
+    diag = _diag([("STA1", "AA", [_make_issue(SIG_HIGH_RETRY, 100, 110, [1])]),
+                  ("STA2", "BB", [_make_issue(SIG_HIGH_RETRY, 100, 110, [2])])])
+    diag["issues"] = [_net("wired_loss", 101, 106, sta_macs=["BB"])]
+    assert [c["sta_mac"] for c in build_correlations(diag)] == ["BB"]
+    # 어느 장치의 손실인지 모르면 전처럼 시간이 맞는 장치에 모두 붙인다.
+    diag["issues"] = [_net("wired_loss", 101, 106)]
+    assert {c["sta_mac"] for c in build_correlations(diag)} == {"AA", "BB"}
+
+
+def test_diagnosis_passes_the_capture_length(monkeypatch):
+    from analyzer.core.modules import causality
+    from analyzer.web.structured import _structured_diagnosis
+    from tests.conftest import make_frame
+
+    seen = []
+    monkeypatch.setattr(causality, "build_correlations", lambda d, capture_sec=None: seen.append(capture_sec) or [])
+    _structured_diagnosis({}, [make_frame(number=i, epoch=1000.0 + i * 8) for i in range(4)])
+    _structured_diagnosis({}, [])
+    assert seen == [24.0, None]

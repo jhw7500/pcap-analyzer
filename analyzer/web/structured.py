@@ -333,8 +333,8 @@ def _bucket_rssi_timeline(tx_frames: List[Frame]) -> List[Dict[str, Any]]:
     signal_cliff, evidence의 축 계산이 구버전 결과와 신버전 결과를 분기 없이
     그대로 읽는다 (메모리 serialized-result-backward-compat).
 
-    `rssi_min`/`rssi_max`를 함께 남기는 이유는 signal_cliff가 '5초 내 10dB 하락'을
-    판정할 때 버킷 평균만 보면 순간 급락을 놓치기 때문이다(그쪽 docstring 참조).
+    `rssi_min`/`rssi_max`를 함께 남기는 이유는 signal_cliff가 순간 흔들림을
+    셀 때 버킷 평균만 보면 1초 안의 하락을 놓치기 때문이다(그쪽 docstring 참조).
 
     손상 epoch(None/NaN/Inf)은 제외한다 — int() 예외 방어
     (_structured_per_second와 동일 원칙).
@@ -1551,10 +1551,12 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
             issue = {
                 "severity": "medium", "category": issue_category,
                 "msg": (f"{head} — 구간 내 무선 이상 징후 없음 "
-                        f"(트래픽 {len(scoped)}건 정상, {sta_label})"),
-                "action": "무선 구간 외 원인(유선/AP 상위단)을 의심하세요.",
+                        f"(로밍·재전송 폭주·신호 급강하를 찾지 못함, 프레임 {len(scoped)}건, {sta_label})"),
+                "action": "무선에서는 원인을 찾지 못했습니다. 유선과 AP 상위단도 함께 확인하세요.",
             }
             refs = [f.number for f in scoped]
+        if mapped:
+            issue["sta_macs"] = sorted(sta_macs)
         out.append({"issue": issue, "refs": refs, "window": win,
                     "signal_type": "wired_loss"})
     return out
@@ -2153,7 +2155,9 @@ def _structured_diagnosis(
     # 빈 리스트 fallback으로 isolate.
     try:
         from analyzer.core.modules.causality import build_correlations
-        result["correlations"] = build_correlations(result)
+        epochs = [f.epoch for f in frames or ()]
+        result["correlations"] = build_correlations(
+            result, capture_sec=max(epochs) - min(epochs) if epochs else None)
     except Exception as exc:
         # 핵심 진단을 보호하기 위해 bare-except로 흡수하되, 무음 실패는 디버깅을
         # 어렵게 만든다 — WARN 레벨로 traceback과 함께 남겨 회귀 발견 가능하게.

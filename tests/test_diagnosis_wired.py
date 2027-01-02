@@ -734,3 +734,18 @@ def test_unaligned_clock_weakens_the_comparison(roaming, method, certain):
 
     assert ("시계 차이 미확인" not in issue["msg"]) is certain
     assert issue["severity"] == ("high" if roaming and certain else "medium")
+
+
+def test_loss_names_its_station_only_when_known():
+    """종합 진단이 다른 장치의 손실을 묶지 않도록 대상 장치를 함께 넘긴다."""
+    frames = [_ping_anchor(number=7, epoch=1005.2)]
+    known = _ground_truth_issue_candidates(GT, frames)[0]["issue"]
+    unknown = _ground_truth_issue_candidates(GT_NO_MATCH, [make_frame(number=7, epoch=1005.2, subtype="40")])[0]["issue"]
+    assert known["sta_macs"] == [frames[0].ta] and "sta_macs" not in unknown
+
+
+def test_no_sign_says_what_was_checked():
+    """무선에서 찾아본 것은 세 가지뿐이라, 그것으로 유선 탓이라고 단정하지 않는다."""
+    issue = _ground_truth_issue_candidates(GT, [_ping_anchor(number=7, epoch=1005.2)])[0]["issue"]
+    assert "이상 징후 없음 (로밍·재전송 폭주·신호 급강하를 찾지 못함, 프레임 1건" in issue["msg"]
+    assert issue["action"].startswith("무선에서는 원인을 찾지 못했습니다.") and "의심하세요" not in issue["action"]

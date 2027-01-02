@@ -154,24 +154,6 @@ class TestSignalCliffs:
         assert result["STA1"]["cliffs"] == []
         assert "moving_avg" not in result["STA1"]
 
-    def test_bucketed_timeline_keeps_cliff_sensitivity(self):
-        # 1초 버킷 집계 시계열(structured._bucket_rssi_timeline 스키마)에서
-        # 버킷 평균은 완만해도 버킷 내 최저(rssi_min)로 급락이 잡혀야 한다 —
-        # 평균끼리만 비교하면 이 절벽은 통째로 사라진다(과소 탐지).
-        timeline = [
-            {"epoch": 1000 + i, "rssi": -50.0, "rssi_min": -51, "rssi_max": -49, "n": 100}
-            for i in range(12)
-        ]
-        # 다음 초에 순간 -70까지 떨어졌지만 그 초의 평균은 -52에 불과하다.
-        timeline.append(
-            {"epoch": 1012, "rssi": -52.0, "rssi_min": -70, "rssi_max": -50, "n": 100}
-        )
-        result = analyze_signal_cliffs({"stas": {"STA1": {"rssi_timeline": timeline}}})
-        cliffs = result["STA1"]["cliffs"]
-        assert len(cliffs) >= 1
-        assert cliffs[0]["rssi_after"] == -70
-        assert cliffs[0]["drop_db"] >= 10
-
     def test_legacy_raw_sample_timeline_still_supported(self):
         # 구버전 결과(rssi_min/rssi_max 없는 프레임당 원샘플)도 분기 없이 그대로
         # 판정된다 — serialized-result-backward-compat.
@@ -286,68 +268,94 @@ class TestNetworkLegacyEvidence:
         assert network_legacy_evidence(frames, idx) == ([], None)
 
 
-class TestIntraBucketCliff:
-    """1초 버킷 안에서 시작하고 끝난 급락도 잡아야 한다.
+def _seconds(*levels, swing=0, start=1000):
+    """1초마다 평균이 levels이고 그 안에서 위아래로 swing만큼 흔들리는 신호."""
+    return [{"epoch": start + i, "rssi": float(v), "rssi_min": v - swing, "rssi_max": v + swing, "n": 50}
+            for i, v in enumerate(levels)]
 
-    rssi_timeline이 1초 버킷 집계로 바뀌면서, 탐지 루프가 다음 버킷부터 비교하면
-    같은 버킷 안에서 일어난 하락(멀티패스 순간 변동)은 어느 쌍과도 비교되지 않아
-    통째로 사라진다 — 원샘플 시절에는 잡히던 하락이다. 버킷이 min/max를 함께
-    담고 있으므로 자기 버킷의 max↔min을 비교하면 복원된다.
-    """
 
-    def _flat(self, n=12, rssi=-50):
-        return [
-            {"epoch": 1000 + i, "rssi": rssi, "rssi_min": rssi, "rssi_max": rssi}
-            for i in range(n)
-        ]
+def _cliffs(timeline):
+    return analyze_signal_cliffs({"stas": {"STA1": {"rssi_timeline": timeline}}})["STA1"]
 
-    def test_drop_inside_one_bucket_detected(self):
-        # 주변을 -58로 깔아 **버킷 간** 하락이 어느 쌍에서도 10dB에 못 미치게 한다
-        # (앞 버킷 max -58 → 급락 버킷 min -62 = 4dB, 급락 버킷 max -50 → 뒤 버킷
-        # min -58 = 8dB). 오직 자기 버킷의 max↔min(12dB)만 임계를 넘는다.
-        timeline = self._flat(rssi=-58)
-        timeline[5] = {"epoch": 1005, "rssi": -56, "rssi_min": -62, "rssi_max": -50}
-        cliffs = analyze_signal_cliffs(
-            {"stas": {"STA1": {"rssi_timeline": timeline}}})["STA1"]["cliffs"]
-        assert len(cliffs) == 1
-        c = cliffs[0]
-        assert c["epoch"] == 1005
-        assert c["drop_db"] == 12          # 버킷 최대 -50 → 최소 -62
-        assert c["duration_sec"] == 0.0    # 같은 버킷 = 1초 미만
 
-    def test_intra_bucket_inside_reported_cliff_is_not_double_counted(self):
-        """하강 도중의 버킷은 max-min이 크다 — 그대로 세면 절벽 하나를 반복해 센다."""
-        timeline = self._flat()
-        # 1005~1008에 걸쳐 -50 → -70으로 내려간다(각 버킷 안에서도 폭이 크다).
+class TestSustainedDrop:
+    """급강하는 앞뒤 3초의 중간값이 10dB 이상 떨어진 경우만 센다."""
+
+    def test_lasting_drop_is_one_event(self):
+        r = _cliffs(_seconds(*[-50] * 10, *[-65] * 10))
+        assert r["cliffs"] == [{"epoch": 1009, "rssi_before": -50.0, "rssi_after": -65.0,
+                                "drop_db": 15.0, "duration_sec": 1}]
+        assert r["momentary"] == {"count": 0, "max_db": 0}
+
+    def test_steep_slide_is_one_event_with_the_full_drop(self):
+        r = _cliffs(_seconds(*[-50] * 8, -54, -58, -62, -66, -70, *[-74] * 8))
+        assert len(r["cliffs"]) == 1
+        assert r["cliffs"][0]["drop_db"] >= 20
+
+    def test_ordinary_swing_is_reference_only(self):
+        """평균은 그대로인데 1초 안에서 20dB씩 흔들리는 신호 — 실제 캡처에서 흔하다."""
+        r = _cliffs(_seconds(*[-60] * 40, swing=10))
+        assert r["cliffs"] == []
+        assert r["momentary"]["count"] > 5 and r["momentary"]["max_db"] == 20
+
+    def test_one_second_dip_is_reference_only(self):
+        r = _cliffs(_seconds(*[-50] * 10, -70, *[-50] * 10))
+        assert r["cliffs"] == [] and r["momentary"] == {"count": 1, "max_db": 20}
+
+    def test_two_second_dip_counts(self):
+        assert len(_cliffs(_seconds(*[-50] * 10, -70, -70, *[-50] * 10))["cliffs"]) == 1
+
+    def test_each_separate_drop_is_counted(self):
+        r = _cliffs(_seconds(*([-50] * 8 + [-65] * 8) * 3))
+        assert [c["epoch"] for c in r["cliffs"]] == [1007, 1023, 1039]
+
+    def test_just_under_ten_db_is_not_a_drop(self):
+        assert _cliffs(_seconds(*[-50] * 10, *[-59.9] * 10))["cliffs"] == []
+        assert len(_cliffs(_seconds(*[-50] * 10, *[-60] * 10))["cliffs"]) == 1
+        # 소수 계산 오차로 9.999…가 되는 값도 10dB다.
+        assert len(_cliffs(_seconds(*[-63.6] * 10, *[-73.6] * 10))["cliffs"]) == 1
+
+    def test_drop_at_the_end_of_the_capture_is_counted(self):
+        """마지막 두 초에서야 떨어져도 마지막 세 초의 중간값은 떨어져 있다."""
+        assert len(_cliffs(_seconds(*[-50] * 10, -65, -65))["cliffs"]) == 1
+
+    def test_levels_far_apart_in_time_are_not_compared(self):
+        """한참 안 보이다 다시 나타난 장치 — 그 사이 언제 떨어졌는지 모른다."""
+        r = _cliffs(_seconds(*[-50] * 10) + _seconds(*[-70] * 10, start=1100))
+        assert r["cliffs"] == [] and r["momentary"]["count"] == 0
+
+    def test_seconds_without_a_level_are_skipped(self):
+        t = _seconds(*[-50] * 10, *[-65] * 10)
+        t[4]["rssi"] = t[4]["rssi_min"] = t[4]["rssi_max"] = None
+        assert len(_cliffs(t)["cliffs"]) == 1
+
+    def test_short_signal_has_no_reference_figure(self):
+        assert _cliffs(_seconds(*[-50] * 5)) == {"cliffs": []}
+
+
+class TestMomentaryDrop:
+    """순간 흔들림 — 1초 묶음의 최대·최소로 잰다. 심각도를 붙이지 않는 참고 수치다."""
+
+    def test_drop_inside_one_second(self):
+        # 이웃 묶음과의 차이는 10dB에 못 미치고, 한 묶음 안의 최대·최소만 12dB 벌어진다.
+        t = _seconds(*[-58] * 12)
+        t[5] = {"epoch": 1005, "rssi": -56, "rssi_min": -62, "rssi_max": -50}
+        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 12}}
+
+    def test_drop_hidden_by_the_average(self):
+        t = _seconds(*[-50] * 12) + [{"epoch": 1012, "rssi": -52.0, "rssi_min": -70, "rssi_max": -50}]
+        assert _cliffs(t) == {"cliffs": [], "momentary": {"count": 1, "max_db": 20}}
+
+    def test_lasting_drop_is_not_counted_twice(self):
+        """하강 도중의 묶음은 최대·최소 차이도 크다 — 급강하로 이미 센 구간은 뺀다."""
+        t = _seconds(*[-50] * 5, *[-70] * 8)
         for k, (hi, lo) in enumerate([(-50, -58), (-58, -66), (-66, -70)], start=5):
-            timeline[k] = {"epoch": 1000 + k, "rssi": (hi + lo) // 2,
-                           "rssi_min": lo, "rssi_max": hi}
-        cliffs = analyze_signal_cliffs(
-            {"stas": {"STA1": {"rssi_timeline": timeline}}})["STA1"]["cliffs"]
-        spans = [(c["epoch"], c["duration_sec"]) for c in cliffs]
-        # 구간 안쪽 버킷이 중복으로 잡히면 같은 시각대에 항목이 겹쳐 쌓인다.
-        assert len(cliffs) == len({e for e, _ in spans}), spans
+            t[k] = {"epoch": 1000 + k, "rssi": (hi + lo) / 2, "rssi_min": lo, "rssi_max": hi}
+        r = _cliffs(t)
+        assert len(r["cliffs"]) == 1 and r["momentary"]["count"] == 0
 
-    def test_stable_buckets_still_report_nothing(self):
-        cliffs = analyze_signal_cliffs(
-            {"stas": {"STA1": {"rssi_timeline": self._flat()}}})["STA1"]["cliffs"]
-        assert cliffs == []
-
-    def test_legacy_raw_samples_unaffected(self):
-        """구버전 result(원샘플)에는 min/max가 없어 판정이 달라지지 않아야 한다."""
-        raw = [{"epoch": 1000 + i * 0.1, "rssi": -50, "mcs": 7} for i in range(20)]
-        cliffs = analyze_signal_cliffs(
-            {"stas": {"STA1": {"rssi_timeline": raw}}})["STA1"]["cliffs"]
-        assert cliffs == []
-
-    def test_cross_bucket_drop_still_detected(self):
-        timeline = self._flat()
-        for i in range(6, 12):
-            timeline[i] = {"epoch": 1000 + i, "rssi": -66,
-                           "rssi_min": -66, "rssi_max": -66}
-        cliffs = analyze_signal_cliffs(
-            {"stas": {"STA1": {"rssi_timeline": timeline}}})["STA1"]["cliffs"]
-        assert cliffs and cliffs[0]["drop_db"] == 16
+    def test_steady_signal_has_none(self):
+        assert _cliffs(_seconds(*[-50] * 12)) == {"cliffs": [], "momentary": {"count": 0, "max_db": 0}}
 
 
 class TestReportLossBasis:

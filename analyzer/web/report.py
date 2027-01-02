@@ -454,6 +454,9 @@ def _sta_diags_section(
                 default=0,
             )
             lines.append(f"- 신호 급락: {len(cliff_list)}회 (최대 {max_drop}dB)")
+        swing = (cd.get("momentary") if isinstance(cd, dict) else None) or {}
+        if swing.get("count"):
+            lines.append(f"- 순간 흔들림(참고): 10dB 이상 {swing['count']:,}회, 최대 {swing['max_db']}dB")
         raw_issues = sd.get("issues")
         issues = raw_issues if isinstance(raw_issues, list) else []
         if issues:

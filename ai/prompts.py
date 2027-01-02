@@ -456,6 +456,11 @@ def _build_signal_section(signal: dict, cliffs: Any) -> list:
                 else ""
             )
             lines.append(f"  · t={ts} {sta_name}: {drop}dB drop{ctx}")
+    for sta_name, cd in (cliffs.items() if isinstance(cliffs, dict) else ()):
+        swing = (cd.get("momentary") if isinstance(cd, dict) else None) or {}
+        if swing.get("count"):
+            lines.append(f"- 순간 흔들림(참고, 급강하 아님) {sta_name}: "
+                         f"10dB 이상 {_fmt_int(swing['count'])}회, 최대 {swing['max_db']}dB")
     return lines
 
 
