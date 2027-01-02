@@ -2,7 +2,7 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from typing import Any, Dict, List
-from ..models import Frame, AnalysisSection, count_retries, retry_rate
+from ..models import Frame, AnalysisSection, count_retries, retry_rate, retry_rate_text
 from ..detector import mac_name
 from ..ping_matching import (
     DEFAULT_REPLY_TIMEOUT_SEC,
@@ -10,6 +10,7 @@ from ..ping_matching import (
     LOSS_STATUSES,
     OBSERVED_STATUS,
     PAIRED_STATUSES,
+    UNSEEN_STATUS,
     build_ping_matches,
     entry_flow,
     flow_stations,
@@ -69,7 +70,8 @@ def _pings_by_station(
     stations = flow_stations(frames, roles)
     ping = build_ping_matches(frames, roles, reply_timeout_sec=reply_timeout_sec)
     by_station: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for entry in sorted(ping["full_list"] + ping["observations"], key=lambda e: e["epoch"]):
+    entries = ping["full_list"] + ping["observations"] + ping["unseen"]
+    for entry in sorted(entries, key=lambda e: e["epoch"]):
         for sta in stations.get(entry_flow(entry), ()):
             by_station[sta].append(entry)
     return by_station
@@ -81,8 +83,11 @@ def _ping_text(entries: List[Dict[str, Any]]) -> tuple[str, bool]:
     lost = sum(status[s] for s in LOSS_STATUSES)
     answered = sum(status[s] for s in PAIRED_STATUSES)
     late = status[LATE_STATUS]
-    if not lost and not answered and status[OBSERVED_STATUS]:
-        return "측정 불가 (요청이나 응답 한쪽만 잡힘)", False
+    if not lost and not answered:
+        if status[OBSERVED_STATUS] or status[UNSEEN_STATUS]:
+            gap = f", 잡히지 않은 번호 {status[UNSEEN_STATUS]:,}건" if status[UNSEEN_STATUS] else ""
+            return f"측정 불가 (요청이나 응답 한쪽만 잡힘{gap})", False
+        return "측정 불가 (이 구간에 ping 없음)", False
     late_text = f" (지연 응답 {late}건)" if late else ""
     loss_text = f"LOSS {lost}건 ★" if lost else "손실 없음"
     return f"성공 {answered}{late_text}, {loss_text}", bool(lost or late)
@@ -154,14 +159,14 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
 
         if b["total"] > 0:
             rssi_b = f", RSSI {b['rssi_avg']:.0f}dBm" if b["rssi_avg"] else ""
-            lines.append(f"  ├─ 전 {WINDOW_SEC}초: retry {b['retry_pct']:.0f}% "
+            lines.append(f"  ├─ 전 {WINDOW_SEC}초: retry {retry_rate_text(b['retry'], b['retry_base'], 0)} "
                          f"({b['retry']}/{b['retry_base']}){rssi_b}")
         else:
             lines.append(f"  ├─ 전 {WINDOW_SEC}초: 프레임 없음")
 
         if a["total"] > 0:
             rssi_a = f", RSSI {a['rssi_avg']:.0f}dBm" if a["rssi_avg"] else ""
-            lines.append(f"  ├─ 후 {WINDOW_SEC}초: retry {a['retry_pct']:.0f}% "
+            lines.append(f"  ├─ 후 {WINDOW_SEC}초: retry {retry_rate_text(a['retry'], a['retry_base'], 0)} "
                          f"({a['retry']}/{a['retry_base']}){rssi_a}")
         else:
             lines.append(f"  ├─ 후 {WINDOW_SEC}초: 프레임 없음")

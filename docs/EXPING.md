@@ -245,5 +245,5 @@ PY
   (openpyxl 이 빈 문자열 셀을 온전히 쓰지 못한다). 화면과 pandas 는 같고
   `ISBLANK`/`COUNTA` 와 표 필터 드롭다운에서만 다르다.
 - **`analyzer.core.ping_matching` 과 다르다.** 그쪽은 대시보드용 손실 통계라 802.11
-  retry dedup 과 단방향 흐름 seq gap 추정이 들어간다. 이 모듈은 추론 없이 EXPING 의
+  retry dedup 이 들어가고 요청·응답 한쪽만 잡힌 흐름은 손실로 재지 않는다. 이 모듈은 추론 없이 EXPING 의
   기록 규칙만 재현한다.

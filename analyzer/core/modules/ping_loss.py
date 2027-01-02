@@ -12,8 +12,41 @@ from ..ping_matching import (
 from ..thresholds import RETRY_DANGER_PCT, RSSI_DANGER_DBM, is_retry_burst
 
 
-def _find_losses(frames: List[Frame], roles: Dict[str, Dict[str, Any]]) -> List[Frame]:
-    ping = build_ping_matches(frames, roles)
+def _unanswered_note(stats: Dict[str, Any]) -> str:
+    """응답을 한 번도 못 본 흐름이 있으면 그 사실을 적는다. 없으면 빈 문자열."""
+    requests = stats["unanswered_requests"]
+    if not requests:
+        return ""
+    return (
+        f"응답이 한 번도 잡히지 않은 흐름의 요청 {requests:,}건은 뺐다 — "
+        "상대가 응답하지 않았는지 캡처가 놓쳤는지 가릴 수 없다"
+    )
+
+
+def _no_loss_section(stats: Dict[str, Any]) -> AnalysisSection:
+    """응답 없는 요청이 없을 때. 잰 결과인지, 잴 수 없었던 것인지를 구분한다."""
+    requests, replies = stats["req_total_raw"], stats["reply_total_raw"]
+    note = _unanswered_note(stats)
+    if stats["loss_base"]:
+        if note:
+            lines = ["응답이 잡힌 흐름에서는 응답 없는 ping 없음", note]
+        else:
+            lines = ["응답 없는 ping 없음 — 모든 Request에 Reply 수신"]
+        summary = "ping loss 없음" + (" (일부 측정 불가)" if note else "")
+    elif requests or replies:
+        lines = [f"손실 측정 불가 — 요청이나 응답 한쪽만 잡힘 "
+                 f"(요청 {requests:,}건, 응답 {replies:,}건)"]
+        if stats["seq_gap_losses"]:
+            lines.append(f"중간에 잡히지 않은 번호 {stats['seq_gap_losses']:,}건 — "
+                         "잃은 것인지 캡처가 놓친 것인지 가릴 수 없다")
+        summary = "ping loss 측정 불가"
+    else:
+        lines = ["손실 측정 불가 — ICMP ping 프레임 없음"]
+        summary = "ping 없음"
+    return AnalysisSection(title="10. Ping Loss 분석", lines=lines, summary=summary)
+
+
+def _find_losses(frames: List[Frame], ping: Dict[str, Any]) -> List[Frame]:
     # 한 프레임에 ping이 여럿, 번호가 같은 다른 흐름까지 묶일 수 있어 흐름도 키에 넣는다.
     requests = {
         (f.number, f.ip_src, f.ip_dst, f.icmp_ident, f.icmp_seq): f
@@ -79,6 +112,7 @@ def _diagnose_loss(
 
     return {
         "retry_pct": retry_pct,
+        "retry_base": retry_base,
         "rssi_avg": rssi_avg,
         "roaming_nearby": roaming_nearby,
         "cause": cause,
@@ -91,19 +125,19 @@ def analyze(
 ) -> AnalysisSection:
     lines = []
 
-    losses = _find_losses(frames, roles)
+    ping = build_ping_matches(frames, roles)
+    losses = _find_losses(frames, ping)
     if not losses:
-        return AnalysisSection(
-            title="10. Ping Loss 분석",
-            lines=["응답 없는 ping 없음 — 모든 Request에 Reply 수신"],
-            summary="ping loss 없음",
-        )
+        return _no_loss_section(ping["stats"])
 
     # 방어적 정렬 — 아래 전역/장치별 streak 탐지가 시간순을 전제한다. 현재 _find_losses는
     # epoch 정렬된 리스트를 주지만(build_ping_matches에서 정렬), 상류 변경에도 안전하도록 고정.
     losses.sort(key=lambda f: f.epoch)
 
     lines.append(f"응답 없는 ICMP Request: {len(losses)}건")
+    note = _unanswered_note(ping["stats"])
+    if note:
+        lines.append(note)
     lines.append("")
     lines.append(
         f"{'#':>3} | {'Frame':>6} | {'Timestamp':>15} | {'Src→Dst':>30} | "
@@ -122,10 +156,11 @@ def analyze(
         cause_counts[cause_key] = cause_counts.get(cause_key, 0) + 1
 
         rssi_str = f"{diag['rssi_avg']:.0f}" if diag["rssi_avg"] is not None else "-"
+        retry_str = f"{diag['retry_pct']:.0f}%" if diag["retry_base"] else "-"
         lines.append(
             f"{i + 1:>3} | #{req.number:>5} | {req.time_short:>15} | "
             f"{req.ip_src:>14}→{req.ip_dst:<14} | "
-            f"{diag['cause']:>20} | {diag['retry_pct']:>5.0f}% | {rssi_str:>5}"
+            f"{diag['cause']:>20} | {retry_str:>6} | {rssi_str:>5}"
         )
 
     # 연속 loss 구간 (전역 — 시간 기준, 장치 혼합). losses는 epoch 오름차순.

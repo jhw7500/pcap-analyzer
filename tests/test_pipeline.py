@@ -175,8 +175,8 @@ class TestStructuredPing:
         # 캡처 누락된 reply는 observations로 노출
         assert any(o["seq"] == "1" and o["direction"] == "reply" for o in result["observations"])
 
-    def test_seq_gap_detected_as_loss_in_unidirectional(self):
-        # 단방향이라도 흐름 안의 seq 갭은 진짜 무선 손실로 잡힘 (seq=2 누락)
+    def test_seq_gap_in_one_way_flow_is_counted_but_not_a_loss(self):
+        # 한쪽만 잡힌 흐름의 빈 번호(seq=2)는 잃은 것인지 캡처가 놓친 것인지 모른다.
         frames = [
             make_frame(number=1, epoch=1000, icmp_type="8",
                        ip_src="10.0.0.1", ip_dst="10.0.0.2", icmp_seq="1"),
@@ -185,9 +185,8 @@ class TestStructuredPing:
         ]
         result = _structured_ping(frames, SAMPLE_ROLES)
         assert result["stats"]["seq_gap_losses"] == 1
-        assert len(ping_losses(result)) == 1
-        assert ping_losses(result)[0]["seq"] == "2"
-        assert ping_losses(result)[0]["status"] == "loss_gap"
+        assert ping_losses(result) == [] and result["full_list"] == []
+        assert result["loss_streaks"] == [] and result["timeline"] == []
 
     def test_empty(self):
         result = _structured_ping([], SAMPLE_ROLES)

@@ -37,9 +37,9 @@ def merge_split_captures(
         mergecap_path: mergecap 실행 경로. None이면 "mergecap".
 
     Returns:
-        (성공 여부, 실패 사유). 성공이면 (True, ""), 실패면 (False, 사유).
-        사유는 mergecap stderr의 마지막 줄들을 담아 원인이 그대로 보이게 한다
-        (예: 서로 다른 encapsulation).
+        (성공 여부, 알릴 말). 실패면 사유로, mergecap stderr의 마지막 줄들을 담아
+        원인이 그대로 보이게 한다(예: 서로 다른 encapsulation). 성공이면 보통 ""이고,
+        기록이 중간에 끊긴 조각이 있으면 그 경로를 담은 경고다.
     """
     if len(paths) < 2:
         return False, "이어붙일 조각이 2개 미만이다"
@@ -72,6 +72,13 @@ def merge_split_captures(
     if not out.exists() or out.stat().st_size == 0:
         return False, "mergecap이 빈 결과를 만들었다"
 
+    # 끊긴 조각이 있어도 mergecap은 읽은 데까지 합치고 0으로 끝난다.
+    cut = [p for p in paths if f'"{p}" appears to have been cut short' in (proc.stderr or "")]
+    if cut:
+        return True, (
+            f"조각 {len(paths)}개 중 {len(cut)}개는 캡처 기록이 중간에 끊겨 있다"
+            f"({', '.join(cut)}). 끊긴 뒤의 내용은 결과에 없다"
+        )
     return True, ""
 
 

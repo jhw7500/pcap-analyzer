@@ -165,17 +165,20 @@
             retryDevs.push({ name, map });
         });
         // 장시간(>3h) 캡처 대비 상한 — 균등 솎기 대신 피크(고-retry 초) 보존 다운샘플.
-        const tl = downsamplePeak(timeline, TIMELINE_MAX, retryRate.pct);
+        const tl = downsamplePeak(timeline, TIMELINE_MAX, p => retryRate.pct(p) ?? -1);
         // 각 초마다 [장치별 "retry%（retry/분모)"] 배열을 customdata로.
         const customdata = tl.map(p => retryDevs.map(d => {
             const e = d.map[p.epoch];
+            if (e ? retryRate.unmeasured(e) : 'retry_base' in p) return '데이터 프레임 없음';
             return (e && e.total) ? `${e.retry_pct}% (${e.retry}/${retryRate.base(e)})` : '0% (0/0)';
         }));
         const devLines = retryDevs.map((d, i) => `${escapeHtml(d.name)}: %{customdata[${i}]}`).join('<br>');
         traces.push({
             x: tl.map(p => epochToDate(p.epoch)),
             y: tl.map(retryRate.pct),
-            type: 'scatter', mode: 'lines',
+            // 데이터가 없는 초는 비워 둔다. 선만 그리면 앞뒤가 빈 한 점이 보이지 않는다.
+            type: 'scatter', mode: tl.some(retryRate.unmeasured) ? 'lines+markers' : 'lines',
+            marker: { color: '#ef4444', size: 3 },
             name: '전체 Retry%',
             line: { color: '#ef4444', width: 1.5 },
             fill: 'tozeroy', fillcolor: 'rgba(239,68,68,0.1)',

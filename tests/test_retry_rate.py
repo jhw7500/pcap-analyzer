@@ -544,7 +544,7 @@ def test_screen_helper_falls_back_to_the_old_basis():
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [
-        40, 0, 100, 70, 25, 0, 10,
+        40, 0, 100, 70, 25, None, 10,
         ["good", "warn", "warn", "danger"], ["good", "warn", "warn", "danger"],
         True, False, True, False,
         "retry 30/1,200 (2.5%)", "retry 30/4,000 (0.8%)", "retry 0/9 (0%)",

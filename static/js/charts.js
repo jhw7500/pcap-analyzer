@@ -63,7 +63,7 @@
         const kpis = [
             { label: '총 프레임', value: ov.total_frames.toLocaleString() },
             { label: '캡처 시간', value: ov.duration_sec + 's' },
-            { label: 'Retry', value: ov.retry_pct + '%', note: retryRate.basisText },
+            { label: 'Retry', value: retryRate.text(ov), note: retryRate.basisText },
             { label: '디바이스', value: (ov.devices || []).length + '대' },
         ];
         kpiContainer.innerHTML = kpis.map(k =>
@@ -680,7 +680,7 @@
                 x: allDevNames,
                 y: allDevNames.map(n => deviceStats[n].retry_pct),
                 marker: { color: allDevNames.map(n => RETRY_COLORS[retryRate.level(deviceStats[n].retry_pct)]) },
-                text: allDevNames.map(n => deviceStats[n].retry_pct + '%'),
+                text: allDevNames.map(n => retryRate.text(deviceStats[n])),
                 textposition: 'outside',
                 yaxis: 'y',
             },
@@ -711,11 +711,11 @@
         // 전체 시스템(모든 송신 프레임)을 가상 장치처럼 맨 위 옵션으로. system_stats 있을 때만.
         const sysStat = DATA.system_stats;
         const sysOpt = (sysStat && sysStat.total_frames)
-            ? `<option value="__system__">🌐 전체 시스템 - ${sysStat.total_frames.toLocaleString()} frames, Retry ${sysStat.retry_pct}%</option>`
+            ? `<option value="__system__">🌐 전체 시스템 - ${sysStat.total_frames.toLocaleString()} frames, Retry ${retryRate.text(sysStat)}</option>`
             : '';
         deviceSelect.innerHTML = sysOpt + allDevNames.map(n => {
             const s = deviceStats[n];
-            return `<option value="${n}">${n} (${s.role}) - ${s.total_frames.toLocaleString()} frames, Retry ${s.retry_pct}%</option>`;
+            return `<option value="${n}">${n} (${s.role}) - ${s.total_frames.toLocaleString()} frames, Retry ${retryRate.text(s)}</option>`;
         }).join('');
         deviceSelect.addEventListener('change', renderDeviceDetail);
         if (allDevNames.length > 0 || (sysStat && sysStat.total_frames)) renderDeviceDetail();
@@ -751,7 +751,7 @@
                 <div class="grid grid-cols-5 gap-3 text-sm">
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">총 프레임</span><br><span class="font-bold">${s.total_frames.toLocaleString()}</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">TX 프레임</span><br><span class="font-bold">${(s.tx_frames || 0).toLocaleString()}</span></div>
-                    <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">Retry</span><br><span class="font-bold ${retryRate.isHigh(s.retry_pct) ? 'text-red-400' : ''}">${s.retry_count.toLocaleString()} (${s.retry_pct}%)</span></div>
+                    <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">Retry</span><br><span class="font-bold ${retryRate.isHigh(s.retry_pct) ? 'text-red-400' : ''}">${s.retry_count.toLocaleString()} (${retryRate.text(s)})</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">RSSI avg</span><br><span class="font-bold">${rssi.avg || '-'} dBm</span></div>
                     <div class="bg-gray-700/50 rounded p-2"><span class="text-xs text-gray-500">RSSI range</span><br><span class="font-bold">${rssi.min || '-'} ~ ${rssi.max || '-'}</span></div>
                 </div>`;
@@ -940,7 +940,7 @@
                 }));
             const retryLine = {
                 x: xt,
-                y: bucketsM.map(b => b.retry_pct || 0),
+                y: bucketsM.map(retryRate.value),
                 name: 'Retry율 (%)', type: 'scatter', mode: 'lines+markers',
                 line: { color: '#f59e0b', width: 2 },
                 marker: { color: '#f59e0b', size: 4 },
@@ -1003,7 +1003,7 @@
                         },
                         {
                             x: subs.map(b => new Date(b.epoch * 1000)),
-                            y: subs.map(b => b.retry_pct || 0),
+                            y: subs.map(retryRate.value),
                             type: 'scatter', mode: 'lines+markers', name: 'Retry율 (%)',
                             line: { color: '#f59e0b', width: 2 },
                             marker: { color: '#f59e0b', size: 4 },
@@ -1056,7 +1056,7 @@
         if (buckets.length > 0) {
             Plotly.newPlot('chart-device-timeline', [{
                 x: buckets.map(b => new Date(b.epoch * 1000)),
-                y: buckets.map(b => b.retry_pct),
+                y: buckets.map(retryRate.value),
                 type: 'scatter', mode: 'lines+markers',
                 name: 'Retry율 (%)',
                 line: { color: '#f59e0b', width: 2 },
@@ -1220,17 +1220,19 @@
             const s = pingStatsData;
             const late = s.late_count ?? 0;
             const onTime = s.on_time_count ?? (s.count - late);
+            // 손실률이 null이면 재지 못한 것이다 — 0건(0%)으로 적으면 손실이 없었다고 읽힌다.
+            const lossValue = s.loss_pct === null ? '측정 불가' : s.loss_count + '건 (' + s.loss_pct + '%)';
+            const lossColor = s.loss_pct === null ? 'text-gray-500' : s.loss_count > 0 ? 'text-red-400' : '';
             const timeoutLabel = s.reply_timeout_sec != null ? `정상 응답 (≤${s.reply_timeout_sec}초)` : 'Ping 응답';
             const cards = s.reply_timeout_sec != null ? [
                 { label: timeoutLabel, value: onTime + '건', color: '' },
                 { label: '지연 응답', value: late + '건', color: late > 0 ? 'text-orange-400' : '' },
-                { label: '무응답 (Loss)', value: s.loss_count + '건 (' + s.loss_pct + '%)',
-                  color: s.loss_count > 0 ? 'text-red-400' : '' },
+                { label: '무응답 (Loss)', value: lossValue, color: lossColor },
                 { label: '평균 관측 RTT', value: s.avg != null ? s.avg + 'ms' : '—', color: s.avg == null ? 'text-gray-500' : '' },
                 { label: 'P95 관측 RTT', value: s.p95 != null ? s.p95 + 'ms' : '—', color: s.p95 == null ? 'text-gray-500' : (s.p95 > 10 ? 'text-yellow-400' : '') },
             ] : [
                 { label: 'Ping 응답', value: s.count + '건', color: '' },
-                { label: 'Ping Loss', value: s.loss_count + '건 (' + s.loss_pct + '%)', color: s.loss_count > 0 ? 'text-red-400' : '' },
+                { label: 'Ping Loss', value: lossValue, color: lossColor },
                 { label: '평균 RTT', value: s.avg != null ? s.avg + 'ms' : '—', color: s.avg == null ? 'text-gray-500' : '' },
                 { label: 'P95 RTT', value: s.p95 != null ? s.p95 + 'ms' : '—', color: s.p95 == null ? 'text-gray-500' : (s.p95 > 10 ? 'text-yellow-400' : '') },
             ];
@@ -1239,7 +1241,9 @@
                     <p class="text-xs text-gray-500">${k.label}</p>
                     <p class="text-xl font-bold ${k.color}">${k.value}</p>
                 </div>`
-            ).join('');
+            ).join('') + (s.unanswered_requests
+                ? `<p class="col-span-full text-xs text-yellow-500">응답이 한 번도 잡히지 않은 흐름의 요청 ${s.unanswered_requests.toLocaleString()}건은 손실률에서 뺐습니다. 불통인지 캡처 누락인지 이 캡처로는 알 수 없습니다.</p>`
+                : '');
         }
     }
 
@@ -2025,7 +2029,9 @@
             const fmtT = (str, epoch) => str || (typeof epoch === 'number'
                 ? new Date(epoch * 1000).toLocaleTimeString('en-GB') : '-');
             if (streaks.length === 0) {
-                const hint = ping.loss_streaks === undefined
+                const hint = pingStatsData.loss_pct === null
+                    ? '손실을 잴 수 없어 연속 실패 구간도 판단할 수 없습니다'
+                    : ping.loss_streaks === undefined
                     ? '이 분석엔 장치별 구간 데이터가 없습니다 (재분석 시 표시)'
                     : '장치별 연속 실패 구간 없음 (산발적 발생)';
                 streakTbody.innerHTML = `<tr><td colspan="6" class="text-gray-500 text-center py-6">${hint}</td></tr>`;
@@ -2169,6 +2175,9 @@
 
     // 건강도 게이지
     const gaugeEl = document.getElementById('health-gauge');
+    // 재지 못해 점수에서 빠진 항목이 있는가. 예전 결과에는 키가 없어 늘 거짓이다.
+    const partlyMeasured = health.measured !== undefined && health.measured < health.total;
+    const unansweredPings = (diag.summary || {}).loss_unanswered || 0;
     if (gaugeEl && health.score !== undefined) {
         const colorMap = { green: '#10b981', yellow: '#f59e0b', red: '#ef4444' };
         const c = colorMap[health.color] || '#6b7280';
@@ -2177,13 +2186,14 @@
                 <svg viewBox="0 0 120 120" class="w-full h-full">
                     <circle cx="60" cy="60" r="50" fill="none" stroke="#374151" stroke-width="10"/>
                     <circle cx="60" cy="60" r="50" fill="none" stroke="${c}" stroke-width="10"
-                        stroke-dasharray="${Math.PI * 100}" stroke-dashoffset="${Math.PI * 100 * (1 - health.score / 100)}"
+                        stroke-dasharray="${Math.PI * 100}" stroke-dashoffset="${Math.PI * 100 * (1 - (health.score ?? 0) / 100)}"
                         transform="rotate(-90 60 60)" stroke-linecap="round"/>
-                    <text x="60" y="55" text-anchor="middle" fill="${c}" font-size="28" font-weight="bold">${health.score}</text>
+                    <text x="60" y="55" text-anchor="middle" fill="${c}" font-size="28" font-weight="bold">${health.score ?? '–'}</text>
                     <text x="60" y="75" text-anchor="middle" fill="#9ca3af" font-size="13">${health.grade}</text>
                 </svg>
             </div>
-            <p class="text-xs text-gray-500 mt-1">네트워크 건강도</p>`;
+            <p class="text-xs text-gray-500 mt-1">네트워크 건강도</p>
+            ${partlyMeasured && health.score !== null ? `<p class="text-xs text-yellow-500">${health.total}개 항목 중 ${health.measured}개로 계산</p>` : ''}`;
     }
 
     // 지표별 점수 바 — score가 null(측정 불가, 예: ICMP 없는 캡처의 loss)이면
@@ -2226,19 +2236,27 @@
         }
         const lossMetricLabel = sm.loss_metric === 'timeout_ng' ? 'Ping Timeout/NG' : 'Ping Loss';
         const lossSub = (compScores.loss == null)
-            ? ''
-            : `<p class="text-xs text-gray-500 ml-24">${lossMetricLabel} ${escapeHtml(lossText)}</p>`;
+            ? (sm.loss_unmeasured === 'one_way'
+                ? '<p class="text-xs text-gray-500 ml-24">ping 요청이나 응답 한쪽만 잡힘</p>' : '')
+            : `<p class="text-xs text-gray-500 ml-24">${lossMetricLabel} ${escapeHtml(lossText)}</p>`
+                + (unansweredPings ? `<p class="text-xs text-yellow-500 ml-24">응답이 한 번도 잡히지 않은 흐름의 요청 ${unansweredPings.toLocaleString()}건은 제외</p>` : '');
+        // null은 재지 못한 것이고, 키가 없는 것은 점수가 없던 옛 결과다.
+        const scoreOf = k => (compScores[k] === undefined ? 0 : compScores[k]);
         barsEl.innerHTML = [
-            scoreBar('Retry', compScores.retry ?? 0, '\u{1F504}') + `<p class="text-xs text-gray-500 ml-24">전체 ${sm.retry_pct || 0}% · ${retryRate.basisText}</p>`,
+            scoreBar('Retry', scoreOf('retry'), '\u{1F504}') + `<p class="text-xs text-gray-500 ml-24">전체 ${retryRate.text(sm)} · ${retryRate.basisText}</p>`,
             scoreBar(lossMetricLabel, compScores.loss ?? null, '\u{1F4E1}') + lossSub,
-            scoreBar('로밍', compScores.roaming ?? 0, '\u{1F6DC}') + `<p class="text-xs text-gray-500 ml-24">총 ${sm.roaming_total || 0}회, 느린 ${sm.roaming_slow || 0}회</p>`,
+            scoreBar('로밍', scoreOf('roaming'), '\u{1F6DC}') + `<p class="text-xs text-gray-500 ml-24">총 ${sm.roaming_total || 0}회, 느린 ${sm.roaming_slow || 0}회</p>`,
         ].join('');
     }
 
     // 문제점 목록
     const issuesEl = document.getElementById('issues-list');
     if (issuesEl) {
-        if (issues.length === 0) {
+        if (issues.length === 0 && (partlyMeasured || unansweredPings)) {
+            issuesEl.innerHTML = `<div class="text-gray-400 text-sm py-4 text-center">${health.score === null
+                ? '잴 수 있는 항목이 없어 문제가 있는지 판단할 수 없습니다.'
+                : '측정한 항목에서는 문제가 발견되지 않았습니다. 측정하지 못한 항목은 판단하지 않았습니다.'}</div>`;
+        } else if (issues.length === 0) {
             issuesEl.innerHTML = '<div class="text-green-400 text-sm py-4 text-center">특별한 문제가 발견되지 않았습니다.</div>';
         } else {
             issuesEl.innerHTML = issues.map((iss, i) => {
@@ -2281,13 +2299,17 @@
     const staCardsEl = document.getElementById('sta-diag-cards');
     if (staCardsEl && stadiags.length > 0) {
         staCardsEl.innerHTML = stadiags.map(sd => {
-            const c = sd.score >= 80 ? 'green' : sd.score >= 60 ? 'yellow' : 'red';
-            const borderC = { green: 'border-green-700', yellow: 'border-yellow-700', red: 'border-red-700' }[c];
-            const textC = { green: 'text-green-400', yellow: 'text-yellow-400', red: 'text-red-400' }[c];
+            const c = sd.score === null ? 'gray' : sd.score >= 80 ? 'green' : sd.score >= 60 ? 'yellow' : 'red';
+            const borderC = { green: 'border-green-700', yellow: 'border-yellow-700', red: 'border-red-700', gray: 'border-gray-700' }[c];
+            const textC = { green: 'text-green-400', yellow: 'text-yellow-400', red: 'text-red-400', gray: 'text-gray-500' }[c];
             const m = sd.metrics || {};
             const scores = sd.scores || {};
 
             function miniBar(label, val) {
+                if (val === null) {
+                    return `<div class="flex items-center gap-2 text-xs"><span class="w-12 text-gray-400">${label}</span>
+                        <span class="text-gray-500">측정불가</span></div>`;
+                }
                 const barC = val >= 80 ? '#10b981' : val >= 60 ? '#f59e0b' : '#ef4444';
                 return `<div class="flex items-center gap-1 text-xs">
                     <span class="w-12 text-gray-500">${label}</span>
@@ -2310,23 +2332,25 @@
                             title="증거 프레임 ${refs.length}건 보기">\u{1F50D}</button>`
                     : '';
                 return `<div class="${ic} text-xs flex items-center gap-1">\u26A0 <span>${iss.msg}</span>${evidenceBtn}</div>`;
-            }).join('') || '<div class="text-green-400 text-xs">\u2713 정상</div>';
+            }).join('') || ('retry_base' in m && Object.values(scores).includes(null)
+                ? '<div class="text-gray-400 text-xs">측정한 항목에서는 문제 없음</div>'
+                : '<div class="text-green-400 text-xs">\u2713 정상</div>');
 
             return `<div class="bg-gray-800 rounded-lg p-4 border ${borderC}">
                 <div class="flex justify-between items-center mb-3">
                     <span class="font-semibold">${sd.name}</span>
-                    <span class="text-2xl font-bold ${textC}">${sd.score}</span>
+                    <span class="text-2xl font-bold ${textC}">${sd.score ?? '측정 불가'}</span>
                 </div>
                 <div class="space-y-1.5 mb-3">
-                    ${miniBar('Retry', scores.retry || 0)}
-                    ${miniBar('RSSI', scores.rssi || 0)}
+                    ${miniBar('Retry', scores.retry === undefined ? 0 : scores.retry)}
+                    ${miniBar('RSSI', scores.rssi === undefined ? 0 : scores.rssi)}
                     ${typeof scores.roaming === 'number'
                         ? miniBar('\ub85c\ubc0d', scores.roaming)
                         : `<div class="flex items-center gap-2 text-xs"><span class="w-12 text-gray-400">\ub85c\ubc0d</span>
-                             <span class="text-gray-500" title="\uc774 STA\uc758 \ub85c\ubc0d\uc774 \uc804\ubd80 \ud310\uc815 \ubd88\uac00(4-way \ubbf8\ud3ec\ucc29)">\uce21\uc815\ubd88\uac00</span></div>`}
+                             <span class="text-gray-500" title="${m.roaming_count === 0 ? '로밍을 볼 수 있는 프레임이 캡처에 없음' : '\uc774 STA\uc758 \ub85c\ubc0d\uc774 \uc804\ubd80 \ud310\uc815 \ubd88\uac00(4-way \ubbf8\ud3ec\ucc29)'}">\uce21\uc815\ubd88\uac00</span></div>`}
                 </div>
                 <div class="grid grid-cols-2 gap-1 text-xs text-gray-400 mb-3">
-                    <div>Retry: ${m.retry_pct || 0}%</div>
+                    <div>Retry: ${retryRate.text(m)}</div>
                     <div>RSSI: ${m.rssi_avg || '-'}dBm</div>
                     <div>\ub85c\ubc0d: ${m.roaming_count || 0}\ud68c</div>
                     <div>\ub290\ub9b0: ${m.slow_roaming || 0}\ud68c</div>

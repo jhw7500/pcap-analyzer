@@ -308,7 +308,7 @@ async def _save_pcap_upload(file: UploadFile, budget=None):
     return tmp.name, None
 
 
-async def _save_capture_group(files: List[UploadFile], budget=None):
+async def _save_capture_group(files: List[UploadFile], budget=None, warnings_out=None):
     """한 캡처를 이루는 파일들(분할 조각 1개 이상)을 저장하고 단일 경로로 만든다.
 
     반환 `(tmp_path, names, error_response)` — error가 non-None이면 tmp_path는
@@ -319,6 +319,7 @@ async def _save_capture_group(files: List[UploadFile], budget=None):
     타서 동작이 바뀌지 않는다. 2개 이상이면 mergecap으로 시간순 병합해 하나의
     캡처로 만든다 — 조각들은 같은 관측점의 연속 구간이라 다중 스니퍼 병합
     (TSF 정렬 + dedup)과는 다른 처리가 필요하다(analyzer/core/split_merge 참조).
+    합치기는 됐지만 사용자에게 알릴 것이 있으면 `warnings_out`에 넣는다.
     """
     if len(files) > _MAX_SPLIT_PARTS:
         return None, [], JSONResponse(
@@ -365,10 +366,14 @@ async def _save_capture_group(files: List[UploadFile], budget=None):
     )
     # 조각들은 병합 성공·실패와 무관하게 더 이상 필요 없다.
     _cleanup_tmps(*tmps)
+    for tmp, orig in zip(tmps, names):
+        reason = reason.replace(tmp, orig)  # 사용자는 임시 경로가 아니라 올린 이름을 안다
     if not ok:
         _cleanup_tmps(merged.name)
         return None, [], JSONResponse(
             error_payload(ErrorCode.MERGE_FAILED, f"({reason})"), status_code=400)
+    if reason and warnings_out is not None:
+        warnings_out.append(reason)
     return merged.name, names, None
 
 
@@ -522,7 +527,9 @@ async def upload_pcap(
     primary_files = [f for f in file if f is not None and (f.filename or "")]
     if not primary_files:
         return JSONResponse(error_payload(ErrorCode.EMPTY_FILE), status_code=400)
-    tmp_name, primary_names, err = await _save_capture_group(primary_files, budget)
+    primary_warnings: List[str] = []
+    tmp_name, primary_names, err = await _save_capture_group(
+        primary_files, budget, primary_warnings)
     if err is not None:
         return err
     name = merged_display_name(primary_names)
@@ -548,10 +555,12 @@ async def upload_pcap(
 
     wired_tmp = ""
     wired_name = ""
+    wired_warnings: List[str] = []
     wired_files = [f for f in (wired_file or []) if f is not None and (f.filename or "")]
     if wired_files:
         try:
-            wired_tmp, wired_names, werr = await _save_capture_group(wired_files, budget)
+            wired_tmp, wired_names, werr = await _save_capture_group(
+                wired_files, budget, wired_warnings)
         except Exception:
             _cleanup_tmps(tmp_name, *wireless_tmps)
             raise
@@ -693,7 +702,7 @@ async def upload_pcap(
                 payload = error_payload(ErrorCode.NO_FRAMES)
             payload["job_id"] = job_id
             return JSONResponse(payload, status_code=400 if error_code else 500)
-        payload = error_payload(ErrorCode.NO_FRAMES)
+        payload = error_payload(ErrorCode.NO_FRAMES, result.get("error_detail") or "")
         payload["job_id"] = job_id
         return JSONResponse(payload, status_code=500)
     if result.get("cancelled"):
@@ -715,9 +724,13 @@ async def upload_pcap(
     if len(wireless_sources) == len(all_wireless_names):
         for src, orig_name in zip(wireless_sources, all_wireless_names):
             src["name"] = orig_name
+        # 이어붙인 조각의 경고는 기준 무선 캡처(첫 항목)에만 생긴다.
+        wireless_sources[0]["warnings"] = primary_warnings + (
+            wireless_sources[0].get("warnings") or [])
     for src in result.get("structured", {}).get("sources") or []:
         if src.get("role") == "wired" and wired_name:
             src["name"] = wired_name
+            src["warnings"] = wired_warnings + (src.get("warnings") or [])
     pcap_names = list(all_wireless_names)
     if wired_name:
         pcap_names.append(wired_name)

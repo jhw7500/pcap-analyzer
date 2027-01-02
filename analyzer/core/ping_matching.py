@@ -8,15 +8,14 @@
 2. 양방향 매칭: request 흐름 (A,B,id)와 reply 흐름 (B,A,id)이 둘 다 존재하면
    시간순 seq 매칭으로 RTT 계산. 매칭 안 된 request는 "확정 loss"로 분류.
 
-3. seq gap 검출: 단방향 흐름(짝꿍 흐름이 없음)은 흐름 내 seq 단조 증가의 갭만큼을
-   "실제 무선구간 손실"로 카운트. 갭이 아닌 정상 송신 사이클은 measurable에는
-   포함되지만 RTT는 측정 불가(unmeasurable RTT)로 표시.
+3. 단방향 흐름(짝꿍 흐름이 없음)은 응답이 없었는지 캡처가 놓쳤는지 알 수 없어 손실을
+   재지 않는다. 요청·응답은 observations에, 중간에 빈 번호는 unseen에 남긴다.
 
-loss_pct = (확정 손실 reply_missing + 단방향 seq_gap) / (matched + 그 손실 + unmeasurable) × 100
+loss_pct = 확정 손실(reply_missing) / (matched + 확정 손실) × 100. 분모가 0이면 None(측정 불가).
 
-양쪽 모두 미관측(fully_unobserved) seq 갭은 request조차 캡처되지 않아 "보냈는데 응답
-없음(손실)"인지 "monitor가 request를 못 잡음(캡처 누락)"인지 구분할 수 없으므로 손실에
-넣지 않고 fully_unobserved로만 별도 집계한다. (같은 캡처에서 reply만 잡힌 seq=
+어느 쪽도 캡처되지 않은 seq 갭은 "보냈는데 응답 없음(손실)"인지 "monitor가 못 잡음(캡처
+누락)"인지 구분할 수 없으므로 손실에 넣지 않고 건수만 따로 집계한다(양방향 흐름은
+fully_unobserved, 단방향 흐름은 seq_gap_losses). (같은 캡처에서 reply만 잡힌 seq=
 request_missing가 다수 존재하는 것이 후자의 직접 증거 — request를 놓쳐도 ping은 정상.)
 """
 from dataclasses import replace
@@ -24,7 +23,6 @@ from typing import Any, Dict, Iterable, Iterator, List, Tuple
 
 from .models import Frame
 from .detector import _is_unicast, mac_name
-from .merge import _format_corrected_timestamp
 
 
 PING_MATCH_WINDOW_SEC = 30.0
@@ -216,7 +214,7 @@ def flow_stations(
 
 
 def entry_flow(entry: Dict[str, Any]) -> Tuple[str, str, str]:
-    """ping 목록 항목(pairs·losses·observations)의 흐름 키 — flow_stations와 같은 방향."""
+    """ping 목록 항목(pairs·losses·observations·unseen)의 흐름 키 — flow_stations와 같은 방향."""
     src, dst = entry.get("src") or "", entry.get("dst") or ""
     if entry.get("status") == OBSERVED_STATUS and entry.get("direction") == "reply":
         src, dst = dst, src
@@ -231,9 +229,10 @@ MATCHED_STATUS = "matched"
 LATE_STATUS = "late"
 PAIRED_STATUSES = (MATCHED_STATUS, LATE_STATUS)
 LOSS_STATUS = "loss"
-LOSS_GAP_STATUS = "loss_gap"
+LOSS_GAP_STATUS = "loss_gap"  # 예전 결과에만 있다 — 지금은 빈 번호를 손실로 적지 않는다
 LOSS_STATUSES = (LOSS_STATUS, LOSS_GAP_STATUS)
 OBSERVED_STATUS = "observed"
+UNSEEN_STATUS = "unseen"
 
 
 def _entry_from_frame(
@@ -378,6 +377,7 @@ def build_ping_matches(
     fully_unobserved_count = 0
     flow_diag: List[Dict[str, Any]] = []
     observations: List[Dict[str, Any]] = []
+    unseen: List[Dict[str, Any]] = []
 
     for flow_key, reqs in request_flows.items():
         is_bidirectional = flow_key in bidirectional_flows
@@ -428,11 +428,10 @@ def build_ping_matches(
                 "matched_rtt": len([r for r in reqs if id(r) in matched_req_ids]),
             })
         else:
-            # request-only 단방향: seq gap만 loss, 나머지는 unmeasurable
+            # request-only 단방향: 응답을 못 봤으므로 손실도 RTT도 재지 않는다
             unmatched = [r for r in reqs if id(r) not in matched_req_ids]
             missing_seqs = _detect_gaps(req_seqs_int)
-            for ms in missing_seqs:
-                _record_phantom_loss(losses, full_list, reqs, ms, "request")
+            unseen += [_unseen_entry(reqs, ms, "request") for ms in missing_seqs]
             seq_gap_losses += len(missing_seqs)
             unmeasurable_count += len(unmatched)
             for req in unmatched:
@@ -453,8 +452,7 @@ def build_ping_matches(
             continue
         reply_seqs_int = sorted({n for r in replies for n in [_seq_int(r.icmp_seq)] if n is not None})
         missing_seqs = _detect_gaps(reply_seqs_int)
-        for ms in missing_seqs:
-            _record_phantom_loss(losses, full_list, replies, ms, "reply")
+        unseen += [_unseen_entry(replies, ms, "reply") for ms in missing_seqs]
         seq_gap_losses += len(missing_seqs)
         unmeasurable_count += len(replies)
         for rep in replies:
@@ -483,6 +481,9 @@ def build_ping_matches(
     else:
         capture_mode = "none"
 
+    # 손실은 요청과 응답이 모두 잡힌 흐름에서만 잴 수 있다. 한쪽만 잡힌 흐름은 응답이
+    # 없었는지 캡처가 놓쳤는지 모르므로 손실률에서 빼고, 건수만 따로 알린다.
+    loss_base = len(pairs) + len(losses)
     late_count = sum(1 for p in pairs if p.get("status") == LATE_STATUS)
     on_time_count = len(pairs) - late_count
     timeout_count = late_count + len(losses)
@@ -500,8 +501,13 @@ def build_ping_matches(
         "on_time_count": on_time_count,
         "late_count": late_count,
         "timeout_count": timeout_count,
-        "seq_gap_losses": seq_gap_losses,
+        "seq_gap_losses": seq_gap_losses,  # 단방향 흐름의 빈 번호 수 — 손실에는 넣지 않는다
         "unmeasurable_count": unmeasurable_count,
+        # 손실률의 분모와, 응답을 한 번도 못 본 흐름의 요청 수.
+        "loss_base": loss_base,
+        "unanswered_requests": sum(
+            d["unique_seqs"] for d in flow_diag if d["direction"] == "request-only"
+        ),
         # Phase 2b 교차 검증 결과 — 양방향 흐름에서만 의미 있음
         "verified_cycle": verified_cycle_count,
         "reply_missing": reply_missing_count,      # req만 보임 = 확정 무선 손실 후보
@@ -511,22 +517,20 @@ def build_ping_matches(
         "flows": flow_diag,
     }
     stats = build_ping_stats(pairs, losses, extra=extra_stats)
-    # loss_pct 재정의:
-    # 분모는 "측정 가능한 총 송신 사이클" = matched + losses + unmeasurable
-    # unmeasurable = 단방향 캡처에서 송신은 캡처됐으나 RTT 측정 불가한 케이스
-    measurable_base = len(pairs) + len(losses) + unmeasurable_count
-    if measurable_base:
-        stats["loss_pct"] = round(len(losses) * 100 / measurable_base, 2)
-        stats["timeout_pct"] = round(timeout_count * 100 / measurable_base, 2)
-    else:
-        stats["loss_pct"] = 0
-        stats["timeout_pct"] = 0
+    # None = 측정 불가. 0으로 두면 ping이 없는 캡처가 "손실 없음"으로 읽힌다.
+    stats["loss_pct"] = (
+        round(len(losses) * 100 / loss_base, 2) if loss_base else None
+    )
+    stats["timeout_pct"] = (
+        round(timeout_count * 100 / loss_base, 2) if loss_base else None
+    )
 
     return {
         "full_list": full_list,
         "pairs": pairs,
         "losses": losses,
         "observations": observations,
+        "unseen": unseen,
         "stats": stats,
     }
 
@@ -558,26 +562,16 @@ def _observation_entry(
     }
 
 
-def _record_phantom_loss(
-    losses: List[Dict[str, Any]],
-    full_list: List[Dict[str, Any]],
-    nearby_frames: List[Frame],
-    missing_seq: int,
-    direction: str,
-) -> None:
-    """seq gap으로 추정된 손실을 가상 entry로 기록.
+def _unseen_entry(frames: List[Frame], missing_seq: int, direction: str) -> Dict[str, Any]:
+    """한쪽만 잡힌 흐름에서 중간에 빈 번호. 잃은 것인지 캡처가 놓친 것인지 모른다.
 
-    실제 frame이 없으므로 직전 frame의 메타데이터를 빌리고, 시각은 앞뒤 번호가 관측된
-    시각 사이를 번호 비율로 나눠 추정한다. 직전 시각에 몰아 두면 긴 끊김이 한순간의
-    손실이 되어 그 사이에 일어난 로밍과 겹치지 않는다.
+    시각은 앞뒤 번호가 관측된 시각 사이를 번호 비율로 나눠 추정한다. 직전 시각에 몰아
+    두면 긴 끊김이 한순간이 되어 그 사이에 일어난 로밍과 겹치지 않는다.
     """
-    if not nearby_frames:
-        return
-    # 빈칸 바로 앞뒤 seq의 frame을 찾는다
-    anchor = nearby_frames[0]
+    anchor = frames[0]
     following = None
     best_diff = next_diff = None
-    for f in nearby_frames:
+    for f in frames:
         seq_n = _seq_int(f.icmp_seq)
         if seq_n is None or seq_n == missing_seq:
             continue
@@ -588,35 +582,17 @@ def _record_phantom_loss(
         elif diff < 0 and (next_diff is None or -diff < next_diff):
             next_diff = -diff
             following = f
-    estimated = anchor
     epoch = anchor.epoch
     if best_diff and next_diff and following is not None and following.epoch > epoch:
         epoch += (following.epoch - epoch) * best_diff / (best_diff + next_diff)
-        estimated = replace(anchor, timestamp=_format_corrected_timestamp(epoch))
-    entry = {
+    return {
+        "status": UNSEEN_STATUS,
         "seq": str(missing_seq),
-        "status": LOSS_GAP_STATUS,
         "epoch": epoch,
-        "rtt_ms": None,
-        "req_num": None,
-        # 추정 손실은 실제 손실 프레임이 없으므로, 시간 근거가 된 anchor 프레임
-        # 번호를 남겨 증거 소싱(ping_loss_evidence)이 frame_ref로 쓸 수 있게 한다.
-        "anchor_num": anchor.number,
-        "req_time": estimated.time_short,
-        "reply_num": None,
-        "reply_time": None,
         "src": anchor.ip_src if direction == "request" else anchor.ip_dst,
         "dst": anchor.ip_dst if direction == "request" else anchor.ip_src,
-        "src_mac": "",
-        "dst_mac": "",
-        "has_retry": False,
-        "req_rssi": None,
         "ident": anchor.icmp_ident,
-        "gap_direction": direction,  # "request" | "reply"
     }
-    full_list.append(entry)
-    losses.append(entry)
-
 
 
 def ping_pairs(ping: Dict[str, Any]) -> List[Dict[str, Any]]:

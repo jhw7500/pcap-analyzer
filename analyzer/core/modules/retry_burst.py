@@ -12,6 +12,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
     lines.append("")
 
     burst_events = []
+    bursts = 0
     retry_count = 0
     burst_start_epoch = 0.0
     burst_end_epoch = 0.0
@@ -30,6 +31,7 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
             burst_end = i
         else:
             if retry_count >= 3:
+                bursts += 1
                 for ff in frames[burst_end + 1:burst_end + 51]:
                     if ff.retry:
                         continue
@@ -48,8 +50,19 @@ def analyze(frames: List[Frame], roles: Dict, index=None) -> AnalysisSection:
                         break
             retry_count = 0
 
+    if retry_count >= 3:  # 캡처가 burst 도중에 끝났다
+        bursts += 1
+
     if not burst_events:
-        return AnalysisSection(title="3. Retry Burst 분석", lines=["Retry burst 없음"], summary="burst 없음")
+        if bursts:
+            text = (f"Retry burst {bursts}건 — 바로 뒤에 ARP/ICMP/TCP ACK가 없어 "
+                    "제어트래픽 지연은 측정 불가")
+            summary = f"burst {bursts}건, 지연 측정 불가"
+        elif not any(f.is_unicast_data for f in frames):
+            text, summary = "Retry burst 측정 불가 — 데이터 프레임 없음", "burst 측정 불가"
+        else:
+            text, summary = "Retry burst 없음", "burst 없음"
+        return AnalysisSection(title="3. Retry Burst 분석", lines=[text], summary=summary)
 
     lines.append(f"{'#':>3} | {'Burst':>5} | {'Duration':>8} | {'Delay':>8} | {'Type':>8} | {'근거 Frame':>16}")
     lines.append("-" * 68)

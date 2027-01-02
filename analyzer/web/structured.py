@@ -7,7 +7,7 @@ pipeline.run_analysis가 오케스트레이션 중 호출한다. 각 함수는 f
 import math
 from collections import Counter, defaultdict
 from statistics import median
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..core.channels import ap_channel_map, freq_to_band, freq_to_channel, parse_freq
 from ..core.merge import MergeResult
@@ -578,6 +578,8 @@ def _structured_ping(
     # serialized-result-backward-compat.
     ping.pop("pairs", None)
     ping.pop("losses", None)
+    # 빈 번호는 로밍 영향 섹션만 쓴다. 건수는 stats.seq_gap_losses에 있다.
+    ping.pop("unseen", None)
     return ping
 
 
@@ -1537,6 +1539,14 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
                 "msg": f"{head} — 구간 내 무선: {', '.join(reasons)} ({sta_label})",
                 "action": "통합 타임라인에서 해당 구간의 로밍·재전송·RSSI를 확인하세요.",
             }
+        elif not any(f.is_data_type for f in scoped):
+            issue = {
+                "severity": "medium", "category": issue_category,
+                "msg": (f"{head} — 구간 내 데이터 프레임이 잡히지 않아 "
+                        f"무선 상태를 판단할 수 없음 ({sta_label})"),
+                "action": "그 시각의 무선 캡처가 비었는지, 장치가 다른 채널에 있었는지 확인하세요.",
+            }
+            refs = [f.number for f in scoped or in_win]
         else:
             issue = {
                 "severity": "medium", "category": issue_category,
@@ -1548,6 +1558,27 @@ def _ground_truth_issue_candidates(gt, frames, signal_cliffs=None, signal_stas=N
         out.append({"issue": issue, "refs": refs, "window": win,
                     "signal_type": "wired_loss"})
     return out
+
+
+def _stations_without_roaming_view(frames: List[Frame], index) -> Callable[[str], bool]:
+    """로밍이 없었다고 말할 수 없는 장치를 가리는 함수를 만든다. ""는 캡처 전체다.
+
+    로밍은 관리 프레임으로만 보인다. 관리 프레임이 없는 캡처나 데이터가 한 번도 잡히지
+    않은 장치의 "로밍 0회"는 문제가 없다는 뜻이 아니라 본 적이 없다는 뜻이다.
+    """
+    if not frames:
+        return lambda mac: False  # 프레임 없이 부른 호출 — 가릴 근거가 없다
+    context = index.analysis_context if index is not None else {}
+    if context.get("ip_filter"):
+        return lambda mac: True  # IP가 없는 관리 프레임은 필터가 모두 지웠다
+    # MAC 필터는 그 장치의 로밍 프레임을 남기므로, 안 보이면 정말 없었던 것이다.
+    if not context.get("mac_filter") and not any(f.is_mgmt for f in frames):
+        return lambda mac: True
+    with_data = {""} if any(f.is_data_type for f in frames) else set()
+    for f in frames:
+        if f.is_data_type:
+            with_data.update((f.ta, f.ra))
+    return lambda mac: mac not in with_data
 
 
 def _structured_diagnosis(
@@ -1595,7 +1626,11 @@ def _structured_diagnosis(
         or ping_stats.get("req_total_raw") or ping_stats.get("reply_total_raw")
     )
 
-    retry_score = retry_rate_score(retry_pct)
+    # 분모가 0이면 재시도율 0%는 측정값이 아니다. 키가 없는 입력은 잰 것으로 본다.
+    retry_score = (
+        retry_rate_score(retry_pct) if ov.get("retry_base") != 0 else None
+    )
+    roaming_unseen = _stations_without_roaming_view(frames, index)
     # gap 측정 불가 시퀀스는 느린지 아닌지 **알 수 없다**. 분모에 그대로 넣으면
     # "느린 로밍 비율"이 희석돼 점수가 낙관적으로 부풀려진다 — 극단적으로 전량
     # 측정 불가면 만점이 나와 "캡처가 나쁠수록 건강해 보이는" 역전이 생긴다.
@@ -1606,7 +1641,8 @@ def _structured_diagnosis(
     # (자세한 근거는 그 함수 docstring).
     measurable_roams = [seq for seq in roam_seqs if is_decided(seq)]
     if not roam_seqs:
-        roam_score = 100          # 로밍 자체가 없음 = 문제 없음
+        # 로밍을 볼 수 있는 캡처에서 0회면 문제 없음, 볼 수 없었으면 판정 불가
+        roam_score = None if roaming_unseen("") else 100
     elif not measurable_roams:
         roam_score = None         # 로밍은 있으나 전부 측정 불가 = 판정 불가
     else:
@@ -1646,8 +1682,13 @@ def _structured_diagnosis(
     }
     available = [(v, w) for v, w in weighted_scores.values() if v is not None]
     total_weight = sum(w for _, w in available)
-    health_score = round(sum(v * w for v, w in available) / total_weight)
-    if health_score >= 80:
+    health_score = (
+        round(sum(v * w for v, w in available) / total_weight) if available else None
+    )
+    if health_score is None:
+        health_grade = "측정 불가"
+        health_color = "gray"
+    elif health_score >= 80:
         health_grade = "양호"
         health_color = "green"
     elif health_score >= 60:
@@ -1669,8 +1710,10 @@ def _structured_diagnosis(
         sta_roams = [s for s in roam_seqs if s.get("sta") == mac]
         sta_slow_roams = [s for s in sta_roams if s.get("is_slow")]
 
-        s_retry = retry_rate_score(sta_retry)
-        s_rssi = 100
+        s_retry = (
+            retry_rate_score(sta_retry) if ds.get("retry_base") != 0 else None
+        )
+        s_rssi = None
         if rssi_avg is not None:
             s_rssi = max(0, min(100, (rssi_avg + 90) * 2.5))
         # 전체 점수와 **같은 술어**(roaming.is_decided)로 분모를 잡는다 — 측정 불가는
@@ -1678,7 +1721,7 @@ def _structured_diagnosis(
         # 로밍 컴포넌트를 빼고 재정규화한다.
         sta_measurable = [s for s in sta_roams if is_decided(s)]
         if not sta_roams:
-            s_roam = 100
+            s_roam = None if roaming_unseen(mac) else 100
         elif not sta_measurable:
             s_roam = None
         else:
@@ -1691,7 +1734,7 @@ def _structured_diagnosis(
         _sta_avail = [(v, w) for v, w in _sta_weights if v is not None]
         s_overall = round(
             sum(v * w for v, w in _sta_avail) / sum(w for _, w in _sta_avail)
-        )
+        ) if _sta_avail else None
 
         issues = []
 
@@ -1828,8 +1871,8 @@ def _structured_diagnosis(
                 "mac": mac,
                 "score": s_overall,
                 "scores": {
-                    "retry": round(s_retry),
-                    "rssi": round(s_rssi),
+                    "retry": round(s_retry) if s_retry is not None else None,
+                    "rssi": round(s_rssi) if s_rssi is not None else None,
                     # 그 STA의 로밍이 전부 판정 불가면 None(측정 불가) — 전체
                     # component_scores.roaming과 같은 규약이다. 0으로도 100으로도
                     # 쓰면 안 된다(모르는 값을 점수로 단정하는 것).
@@ -1837,6 +1880,7 @@ def _structured_diagnosis(
                 },
                 "metrics": {
                     "retry_pct": sta_retry,
+                    "retry_base": ds.get("retry_base"),
                     "rssi_avg": rssi_avg,
                     "rssi_min": rssi_min,
                     "roaming_count": len(sta_roams),
@@ -2040,9 +2084,13 @@ def _structured_diagnosis(
     all_issues.sort(key=lambda x: severity_order.get(x["severity"], 3))
 
     result = {
-        "health": {"score": health_score, "grade": health_grade, "color": health_color},
+        "health": {
+            "score": health_score, "grade": health_grade, "color": health_color,
+            # 몇 개 항목으로 낸 점수인지 — 하나만 재고도 만점이 나올 수 있다.
+            "measured": len(available), "total": len(weighted_scores),
+        },
         "component_scores": {
-            "retry": round(retry_score),
+            "retry": round(retry_score) if retry_score is not None else None,
             # None = 측정 불가(ICMP 없음). JSON에는 null로 직렬화되며 구버전
             # result(숫자)와 소비자(charts.js/report.py)가 모두 분기 처리한다.
             "loss": round(loss_score) if loss_score is not None else None,
@@ -2052,8 +2100,20 @@ def _structured_diagnosis(
         "summary": {
             "total_frames": total_frames,
             "retry_pct": retry_pct,
+            # 0이면 retry_pct는 측정값이 아니다.
+            "retry_base": ov.get("retry_base"),
             # 무선 관측값 — 기존 키·의미 그대로 유지(구버전 소비자 호환).
             "loss_pct": loss_pct if ping_available else None,
+            # 손실을 재지 못한 이유 — ping이 없는 것과 한쪽만 잡힌 것은 다르다.
+            "loss_unmeasured": (
+                None if loss_pct_used is not None
+                else "one_way" if ping_available else "no_ping"
+            ),
+            # 무선 손실률에서 빠진 요청 수. 응답 없는 장치가 "문제 없음"에 묻히지 않게 한다.
+            "loss_unanswered": (
+                ping_stats.get("unanswered_requests", 0)
+                if loss_basis == LOSS_BASIS_WIRELESS else 0
+            ),
             # 건강도·이슈가 **실제로 판정에 쓴** 값과 그 근거. 유선 GT가 있으면
             # loss_pct와 다르며, 두 값의 차이가 곧 캡처 커버리지를 말해준다.
             "loss_pct_used": loss_pct_used,

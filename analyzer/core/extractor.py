@@ -297,6 +297,65 @@ def parse_tsv_line(line: str) -> Optional[FrameType]:
         return None
 
 
+#: 이보다 길게 이어진 캡처는 없다고 본다. 시각이 나머지와 이만큼 떨어진 프레임은
+#: 캡처가 아니라 파일 손상에서 나온 것이다(1970년이나 수십 년 뒤로 찍힌다).
+_MAX_CAPTURE_SPAN_SEC = 30 * 86400
+
+
+def _drop_stray_frames(frames: List[FrameType]) -> List[FrameType]:
+    """파일 손상이 만든 프레임을 뺀다.
+
+    기록이 중간에서 깨지면 tshark는 아무 바이트나 패킷으로 읽고 계속 내보낸다.
+    그대로 두면 캡처 길이가 수십 년이 되어 시간축을 쓰는 결과가 모두 틀어진다.
+    깨진 프레임이 더 많을 수도 있으므로 기준 시각은 802.11로 읽힌 프레임에서 잡는다.
+    """
+    if not frames:
+        return frames
+    epochs = [f.epoch for f in frames]
+    if max(epochs) - min(epochs) <= _MAX_CAPTURE_SPAN_SEC:
+        return frames
+    good = sorted(f.epoch for f in frames if f.subtype) or sorted(epochs)
+    middle = good[len(good) // 2]
+    return [f for f in frames if abs(f.epoch - middle) <= _MAX_CAPTURE_SPAN_SEC]
+
+
+def hide_wpa_key(text: str, cmd: List[str]) -> str:
+    """tshark는 WPA 설정이 틀리면 받은 인자를 그대로 되풀이한다 — 비밀번호를 가린다."""
+    for arg in cmd:
+        if arg.startswith("uat:80211_keys:"):
+            text = text.replace(arg, 'uat:80211_keys:"wpa-pwd","****"')
+    return text
+
+
+def _partial_read_warnings(
+    frames: List[FrameType], stray: int, returncode: int, stderr: str, pcap_path: str,
+) -> List[str]:
+    """끝까지 읽지 못한 캡처에 대해 어디까지 읽었고 왜 멈췄는지를 적는다."""
+    out = []
+    if returncode != 0:
+        if "cut short" in stderr:
+            reason = "캡처 기록이 중간에 끊겨 있다"
+        elif "damaged or corrupt" in stderr:
+            reason = "캡처 파일이 중간에서 손상돼 있다"
+        else:
+            last = (stderr.strip().splitlines() or ["사유 없음"])[-1]
+            last = last.replace(pcap_path, "입력 파일")[:200]
+            reason = f"tshark가 오류로 끝났다(종료 코드 {returncode}: {last})"
+        if frames:
+            until = max(frames, key=lambda f: f.epoch).time_short
+            out.append(
+                f"{reason}. 읽은 {len(frames):,}프레임({until}까지)만 분석했고, "
+                "그 뒤의 내용은 결과에 없다"
+            )
+        else:
+            out.append(f"{reason}. 읽은 프레임이 없다")
+    if stray:
+        out.append(
+            f"시각이 나머지와 30일 넘게 떨어진 {stray:,}프레임은 파일 손상으로 보고 뺐다"
+        )
+    return out
+
+
 def extract_alignment_beacons(
     pcap_path: str,
     tshark_path: Optional[str] = None,
@@ -315,9 +374,9 @@ def extract_alignment_beacons(
     본 파이프라인이 쓰는 프레임 집합과는 완전히 별개다.
 
     extract_frames의 스트리밍·취소·stderr 캡처 패턴을 재사용하되 필드를
-    3개(epoch·bssid·tsf)로 최소화한 간략 버전이다. 실패(tshark 부재, 비정상
-    종료 등) 시 예외를 던지지 않고 빈 리스트를 반환하며 stderr에 경고를
-    남긴다 — 정렬 증거 부재는 merge.py의 기존 "오프셋 추정 실패" 경고
+    3개(epoch·bssid·tsf)로 최소화한 간략 버전이다. 실패해도 예외를 던지지 않고
+    stderr에 경고를 남긴다 — tshark가 없으면 빈 리스트를, 중간에 멈췄으면 그때까지
+    읽은 비콘을 반환한다. 정렬 증거 부재는 merge.py의 기존 "오프셋 추정 실패" 경고
     경로(estimate_offset의 method="none")가 그대로 처리한다.
     """
     resolved_path = tshark_path or "tshark"
@@ -412,15 +471,13 @@ def extract_alignment_beacons(
         except (OSError, ValueError):
             pass
         print(
-            f"[WARN] 정렬 증거(비콘) 추출 실패({pcap_path}, exit {proc.returncode}): "
-            f"{stderr_content.strip()[:500]}",
+            f"[WARN] 정렬 증거(비콘)를 끝까지 읽지 못함({pcap_path}, exit {proc.returncode}, "
+            f"{len(frames)}개까지): {stderr_content.strip()[:500]}",
             file=sys.stderr,
         )
-        _cleanup_stderr_file(stderr_file)
-        return []
 
     _cleanup_stderr_file(stderr_file)
-    return frames
+    return _drop_stray_frames(frames)
 
 
 def extract_frames(
@@ -434,7 +491,14 @@ def extract_frames(
     tshark_path: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
     progress_cb: "Optional[Callable[[int], None]]" = None,
+    warnings_out: Optional[List[str]] = None,
 ) -> List[FrameType]:
+    """캡처의 프레임을 읽는다.
+
+    tshark가 오류로 끝나도 그때까지 읽은 프레임은 돌려준다. 기록 중에 끊긴 캡처는
+    마지막 패킷만 잘려 있고 그 앞은 온전하다. 다 읽지 못했다는 사실과 이유는
+    ``warnings_out``에 사용자에게 보일 문장으로 넣는다.
+    """
     resolved_path = tshark_path or "tshark"
     used_fields, dropped_fields, dropped_indices = _filter_unsupported_fields(resolved_path)
     if dropped_fields:
@@ -535,6 +599,8 @@ def extract_frames(
         for line in stdout:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            if not line.endswith("\n"):
+                break  # tshark가 쓰다 만 마지막 줄 — 값이 잘려 있다
             if sorted_dropped:
                 cols = line.rstrip("\n").split("\t")
                 for idx in sorted_dropped:
@@ -568,12 +634,12 @@ def extract_frames(
         _cleanup_stderr_file(stderr_file)
         return []
 
+    stderr_content = ""
     if proc.returncode != 0:
-        stderr_content = ""
         try:
             stderr_file.flush()
             stderr_file.seek(0)
-            stderr_content = stderr_file.read()
+            stderr_content = hide_wpa_key(stderr_file.read(), cmd)
         except (OSError, ValueError):
             pass
         print(
@@ -587,8 +653,10 @@ def extract_frames(
         else:
             print("[ERROR] tshark stderr (empty)", file=sys.stderr)
         print(f"[ERROR] 호출 명령: {' '.join(cmd)}", file=sys.stderr)
-        _cleanup_stderr_file(stderr_file)
-        return []
 
     _cleanup_stderr_file(stderr_file)
-    return frames
+    kept = _drop_stray_frames(frames)
+    if warnings_out is not None:
+        warnings_out.extend(_partial_read_warnings(
+            kept, len(frames) - len(kept), proc.returncode, stderr_content, pcap_path))
+    return kept

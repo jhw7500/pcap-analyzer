@@ -798,9 +798,9 @@ class TestStaScoresWithUndecided:
         d = self._diag([self._seq(None, None, False) for _ in range(3)])
         lines = _sta_diags_section(d, None)
         score_line = next(x for x in lines if "세부 점수" in x)
-        # 로밍 점수는 빠지되 다른 축은 남아야 한다 (0으로 찍히면 안 된다).
+        # 로밍은 점수 없이 측정 불가로 적고 다른 축은 남아야 한다 (0으로 찍히면 안 된다).
         assert "Retry" in score_line and "RSSI" in score_line
-        assert "로밍" not in score_line
+        assert "로밍 측정 불가" in score_line
         # 메트릭에는 판정 분모가 병기돼 "느린 로밍 0회"가 정상으로 오독되지 않아야 한다.
         metric_line = next(x for x in lines if "메트릭" in x)
         assert "판정 0/3회" in metric_line

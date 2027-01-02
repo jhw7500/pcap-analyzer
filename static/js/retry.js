@@ -8,10 +8,15 @@
         const danger = policy ? policy.danger_pct : 20;
         const high = policy ? policy.danger_pct : 15;   // 예전 장치 상세의 빨간 글씨 경계
         const base = p => p.retry_base ?? p.total ?? p.frames ?? 0;
+        // 데이터 프레임이 없으면 0%가 아니라 재지 못한 것이다. 예전 결과에는 retry_base가 없다.
+        const unmeasured = p => p.retry_base === 0;
         return {
             base,
-            pct: p => (base(p) ? p.retry / base(p) * 100 : 0),
-            countText: p => `retry ${(p.retry || 0).toLocaleString()}/${base(p).toLocaleString()} (${p.retry_pct || 0}%)`,
+            unmeasured,
+            pct: p => (unmeasured(p) ? null : base(p) ? p.retry / base(p) * 100 : 0),
+            value: p => (unmeasured(p) ? null : p.retry_pct || 0),
+            text: p => (unmeasured(p) ? '측정 불가' : `${p.retry_pct || 0}%`),
+            countText: p => unmeasured(p) ? 'retry 측정 불가 (데이터 프레임 없음)' : `retry ${(p.retry || 0).toLocaleString()}/${base(p).toLocaleString()} (${p.retry_pct || 0}%)`,
             level: v => (v > danger ? 'danger' : v > warn ? 'warn' : 'good'),
             isHigh: v => v > high,
             peakPct: policy ? policy.warn_pct : 10,
