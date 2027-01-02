@@ -378,6 +378,23 @@ class TestSustainedDrop:
         assert len(r["cliffs"]) == 1 and r["unclear"] == []
         assert r["momentary"] == {"count": 1, "max_db": 12}
 
+    def test_swing_that_came_back_before_a_later_slide_is_still_a_swing(self):
+        """제 수준으로 돌아온 흔들림은, 급강하로 세지 않는 느린 하락이 뒤따라도 흔들림이다."""
+        t = _seconds(*[-50] * 12, -62, -50, *range(-50, -80, -3), *[-80] * 12)
+        r = _cliffs(t)
+        assert r["cliffs"] == [] and r["momentary"] == {"count": 1, "max_db": 12}
+        assert r["unclear"] and all(u["epoch"] > t[12]["epoch"] for u in r["unclear"])
+
+    @pytest.mark.parametrize("levels", [
+        [-50] * 10 + [-70] * 4 + [-82] + [-74] * 12,
+        [-50] * 12 + [-62] + [-54] * 4 + [-75] * 12,
+        [-40] * 10 + [-60] * 4 + [-72] + [-64] * 4 + [-85] * 12,
+    ], ids=["after", "before", "between"])
+    def test_counted_drop_nearby_does_not_turn_a_swing_into_a_slide(self, levels):
+        """흔들린 뒤 4dB 낮아졌을 뿐이다 — 곁에서 이미 급강하로 센 낙폭을 그 흔들림에 더하지 않는다."""
+        r = _cliffs(_seconds(*levels))
+        assert r["cliffs"] and r["momentary"] == {"count": 1, "max_db": 12} and r["unclear"] == []
+
     def test_slow_drift_of_a_rarely_seen_station_does_not_hide_its_swing(self):
         """5초에 한 번 보이는 장치 — 10초 너머의 느린 변화까지 그 흔들림의 탓으로 보지 않는다."""
         t = _seconds(*[-50 - 2 * i for i in range(20)], step=5)

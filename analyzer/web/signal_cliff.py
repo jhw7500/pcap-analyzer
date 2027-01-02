@@ -35,12 +35,14 @@ def _drop_to(point: Dict[str, Any]) -> Optional[float]:
     return point.get("rssi") if value is None else value
 
 
-def _level(points: List[Dict[str, Any]], k: int, step: int, size: int = SIDE_SEC) -> List[float]:
-    """k번째 초부터 step 방향으로, 끊기지 않고 본 최대 size초의 신호. 10초 너머는 보지 않는다."""
+def _level(points: List[Dict[str, Any]], k: int, step: int, size: int = SIDE_SEC,
+           stop: Optional[float] = None) -> List[float]:
+    """k번째 초부터 step 방향으로, 끊기지 않고 본 최대 size초의 신호. 10초나 stop 시각 너머는 보지 않는다."""
     level, origin = [points[k]["rssi"]], points[k]["epoch"]
     while (len(level) < size and 0 <= k + step < len(points)
            and abs(points[k + step]["epoch"] - points[k]["epoch"]) <= MAX_GAP_SEC
-           and abs(points[k + step]["epoch"] - origin) <= TREND_SEC):
+           and abs(points[k + step]["epoch"] - origin) <= TREND_SEC
+           and (stop is None or (stop - points[k + step]["epoch"]) * step >= 0)):
         k += step
         level.append(points[k]["rssi"])
     return level
@@ -81,18 +83,21 @@ def _sustained_drops(points: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return cliffs
 
 
-def _came_back(points: List[Dict[str, Any]], i: int, j: int) -> bool:
+def _came_back(points: List[Dict[str, Any]], i: int, j: int,
+               since: Optional[float], until: Optional[float]) -> bool:
     """i번째 초에서 j번째 초로 떨어진 신호가 곧 제 수준으로 돌아왔는가.
 
     흔들리면서 천천히 떨어지면 1~2초 만에 10dB가 벌어져 앞뒤 3초는 몇 dB밖에 다르지
-    않다. 그 3초가 제 수준이 아니면 앞뒤 10초를 견주어 하락이 이어졌는지 본다.
+    않다. 그 3초가 제 수준이 아니면 앞뒤 10초를 견주어 하락이 이어졌는지 본다. 이미 센
+    급강하의 낙폭까지 더하지 않도록 앞 급강하의 끝(since)과 뒤 급강하의 시작(until)에서 멈춘다.
     """
     before, after = _level(points, i, -1), _level(points, j, 1)
     if i == j and len(before) == len(after) == 1:
         return False  # 앞뒤가 비어 있어 돌아왔는지 볼 수 없다
     fall = round(median(before) - median(after), 1)
     if EDGE_DB < fall < DROP_DB:
-        fall = round(median(_level(points, i, -1, TREND_SEC)) - median(_level(points, j, 1, TREND_SEC)), 1)
+        fall = round(median(_level(points, i, -1, TREND_SEC, since))
+                     - median(_level(points, j, 1, TREND_SEC, until)), 1)
     return fall < DROP_DB
 
 
@@ -183,7 +188,9 @@ def analyze_signal_cliffs(signal_data: Dict[str, Any]) -> Dict[str, Any]:
                 k += 1
             if k < len(cliffs) and cliffs[k]["epoch"] <= end:
                 continue  # 이미 급강하로 셌다
-            if _came_back(points, bisect_left(epochs, m["epoch"]), bisect_right(epochs, end) - 1):
+            since = cliffs[k - 1]["epoch"] + cliffs[k - 1]["duration_sec"] if k else None
+            until = cliffs[k]["epoch"] if k < len(cliffs) else None
+            if _came_back(points, bisect_left(epochs, m["epoch"]), bisect_right(epochs, end) - 1, since, until):
                 swings.append(m["drop_db"])
             else:
                 unclear.append(m)
