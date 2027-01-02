@@ -578,6 +578,8 @@ def _structured_ping(
     # serialized-result-backward-compat.
     ping.pop("pairs", None)
     ping.pop("losses", None)
+    # 빈 번호는 로밍 영향 섹션만 쓴다. 건수는 stats.seq_gap_losses에 있다.
+    ping.pop("unseen", None)
     return ping
 
 

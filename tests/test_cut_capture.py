@@ -183,6 +183,7 @@ def test_merge_tells_which_piece_was_cut(tmp_path, cut_mergecap):
 
 def test_cut_piece_is_shown_under_the_uploaded_name(tmp_path, monkeypatch, cut_mergecap):
     saved = {}
+    monkeypatch.setattr(config, "detect_tshark", lambda: "tshark")
     monkeypatch.setattr(config, "ensure_data_dir", lambda: tmp_path)
     monkeypatch.setattr("routes.upload.write_analysis_meta", lambda _id, result: saved.update(result))
     pcap = (PCAP_MAGIC, "application/octet-stream")

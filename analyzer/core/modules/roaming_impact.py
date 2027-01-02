@@ -10,6 +10,7 @@ from ..ping_matching import (
     LOSS_STATUSES,
     OBSERVED_STATUS,
     PAIRED_STATUSES,
+    UNSEEN_STATUS,
     build_ping_matches,
     entry_flow,
     flow_stations,
@@ -69,7 +70,8 @@ def _pings_by_station(
     stations = flow_stations(frames, roles)
     ping = build_ping_matches(frames, roles, reply_timeout_sec=reply_timeout_sec)
     by_station: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for entry in sorted(ping["full_list"] + ping["observations"], key=lambda e: e["epoch"]):
+    entries = ping["full_list"] + ping["observations"] + ping["unseen"]
+    for entry in sorted(entries, key=lambda e: e["epoch"]):
         for sta in stations.get(entry_flow(entry), ()):
             by_station[sta].append(entry)
     return by_station
@@ -82,8 +84,9 @@ def _ping_text(entries: List[Dict[str, Any]]) -> tuple[str, bool]:
     answered = sum(status[s] for s in PAIRED_STATUSES)
     late = status[LATE_STATUS]
     if not lost and not answered:
-        if status[OBSERVED_STATUS]:
-            return "측정 불가 (요청이나 응답 한쪽만 잡힘)", False
+        if status[OBSERVED_STATUS] or status[UNSEEN_STATUS]:
+            gap = f", 잡히지 않은 번호 {status[UNSEEN_STATUS]:,}건" if status[UNSEEN_STATUS] else ""
+            return f"측정 불가 (요청이나 응답 한쪽만 잡힘{gap})", False
         return "측정 불가 (이 구간에 ping 없음)", False
     late_text = f" (지연 응답 {late}건)" if late else ""
     loss_text = f"LOSS {lost}건 ★" if lost else "손실 없음"

@@ -152,11 +152,14 @@ class TestUnansweredPing:
         lossy = [f for f in _pings(STA1, "10.0.0.2", "1") if (f.icmp_type, f.icmp_seq) != ("0", "4")]
         both = lossy + _pings(STA2, "10.0.0.3", "2", reply=False, seqs=[*range(1, 50), 60])
         alone = build_ping_matches(_numbered(lossy), {})["stats"]
-        mixed = build_ping_matches(_numbered(both), {})["stats"]
+        ping = build_ping_matches(_numbered(both), {})
+        mixed = ping["stats"]
 
         assert alone["loss_pct"] == mixed["loss_pct"] == 10.0
         assert alone["timeout_pct"] == mixed["timeout_pct"] == 10.0
         assert mixed["loss_count"] == 1 and mixed["seq_gap_losses"] == 10
+        # 목록에도 잃은 1건만 있다 — 연속 구간, 초당 손실률, AI 요약이 모두 이 목록을 센다.
+        assert [x["status"] for x in ping["full_list"] if x["status"] != "matched"] == ["loss"]
 
     @pytest.mark.parametrize("side", ["request", "reply"])
     def test_one_way_capture_is_not_called_lossless(self, monkeypatch, side):
@@ -170,6 +173,11 @@ class TestUnansweredPing:
         assert diag["summary"]["loss_unmeasured"] == "one_way"
         assert not [i for i in diag["issues"] if i["category"] == "Ping"]
         assert "한쪽만 잡힘" in report and "ICMP 트래픽 없음" not in report
+        # 빈 번호(3, 4)를 손실이라고 부르는 곳이 없다 — 목록, 연속 구간, 초당 손실률, 로밍 영향.
+        ping = result["structured"]["ping"]
+        assert (ping["full_list"], ping["loss_streaks"], ping["timeline"]) == ([], [], [])
+        assert "unseen" not in ping
+        assert "중간에 잡히지 않은 번호 2건" in _text(result)
         prompt = build_review_prompt(result["structured"])
         assert "짝이 맞는 것이 없어" in prompt and "loss 0" not in prompt
 

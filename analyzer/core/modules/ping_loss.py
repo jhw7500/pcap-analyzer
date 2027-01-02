@@ -36,6 +36,9 @@ def _no_loss_section(stats: Dict[str, Any]) -> AnalysisSection:
     elif requests or replies:
         lines = [f"손실 측정 불가 — 요청이나 응답 한쪽만 잡힘 "
                  f"(요청 {requests:,}건, 응답 {replies:,}건)"]
+        if stats["seq_gap_losses"]:
+            lines.append(f"중간에 잡히지 않은 번호 {stats['seq_gap_losses']:,}건 — "
+                         "잃은 것인지 캡처가 놓친 것인지 가릴 수 없다")
         summary = "ping loss 측정 불가"
     else:
         lines = ["손실 측정 불가 — ICMP ping 프레임 없음"]

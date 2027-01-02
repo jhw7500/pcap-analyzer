@@ -209,12 +209,13 @@ def test_broadcast_deauth_counts_only_from_the_same_bssid(bssid, blamed):
     assert ("로밍 중" in _loss_cause(frames, True)) is blamed
 
 
-def test_outage_in_one_way_capture_overlaps_the_roaming_inside_it():
+def test_gap_in_one_way_capture_is_shown_beside_the_roaming_but_not_as_loss():
     frames = (_ping(10, 995.0, 1) + _ping(11, 996.0, 2) + _ping(12, 1006.0, 12)
               + _roam(1, 1001.0))
     [line], section = _impact(frames, True)
-    assert "LOSS 7건" in line  # 로밍 ±3초(998~1004초)에 보냈을 4~10번
-    assert section.summary == "로밍 1건, 문제 1건"
+    # 로밍 ±3초(998~1004초)에 보냈을 4~10번 — 잃었는지 캡처가 놓쳤는지는 모른다.
+    assert "측정 불가 (요청이나 응답 한쪽만 잡힘, 잡히지 않은 번호 7건)" in line
+    assert "LOSS" not in line and section.summary == "로밍 1건, 문제 0건"
 
 
 @pytest.mark.parametrize("with_index", [True, False])

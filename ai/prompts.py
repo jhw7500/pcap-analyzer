@@ -357,7 +357,7 @@ def _build_ping_section(ping: dict) -> list:
     losses = ping_losses(ping) or []
     stats = ping.get("stats", {}) or {}
     total = len(pairs) + len(losses)
-    if total == 0 or stats.get("loss_base") == 0:
+    if total == 0:
         # ICMP 자체가 없는 캡처 — 섹션을 통째로 생략하면 LLM이 RTT/Loss를
         # 추측할 여지가 생기므로 '평가 대상 아님'을 명시한다.
         has_icmp = bool(

@@ -385,36 +385,21 @@ class TestAggregatedEchoes:
         assert mapping == {DST_IP: {STA1}}
 
 
-class TestGapLossTime:
-    """한 방향만 잡힌 흐름의 번호 빈칸 — 언제 잃었는지는 앞뒤 관측 사이에서 추정한다."""
+class TestUnseenNumbers:
+    """한쪽만 잡힌 흐름의 빈 번호 — 손실로 세지 않고, 시각은 앞뒤 관측 사이에서 추정한다."""
 
-    def test_missing_pings_are_spread_over_the_outage(self):
-        """전부 끊기기 직전 시각에 몰아 두면 끊긴 동안의 로밍과 겹치지 않는다."""
+    def test_unseen_numbers_are_spread_over_the_gap(self):
+        """직전 시각에 몰아 두면 그 사이의 로밍과 겹치지 않는다."""
         frames = [_req(1, 1000.0, 1), _req(2, 1001.0, 2), _req(12, 1011.0, 3)]
-        losses = build_ping_matches(frames, {})["losses"]
-
-        assert [x["seq"] for x in losses] == [str(n) for n in range(3, 12)]
-        assert [round(x["epoch"], 3) for x in losses] == [1000.0 + n - 1 for n in range(3, 12)]
-        assert {x["anchor_num"] for x in losses} == {2}
-
-    def test_shown_time_follows_the_estimated_time(self):
-        """표의 시각이 직전 프레임에 남으면 차트·지속 시간과 어긋난다."""
-        from analyzer.core.merge import _format_corrected_timestamp
-        from analyzer.web.structured import _ping_loss_streaks
-
-        frames = [_req(2, 1001.0, 1), _req(12, 1011.0, 2)]
-        for f in frames:
-            f.timestamp = _format_corrected_timestamp(f.epoch)
         ping = build_ping_matches(frames, {})
-        shown = [x["req_time"][6:] for x in ping["losses"]]
-        assert shown == [f"{n:02d}.000000" for n in range(42, 51)]
 
-        [streak] = _ping_loss_streaks(ping["full_list"])
-        assert (streak["start_time"][6:], streak["end_time"][6:]) == ("42.000000", "50.000000")
-        assert streak["duration_sec"] == 8.0
+        assert ping["losses"] == [] and ping["full_list"] == []
+        assert [x["seq"] for x in ping["unseen"]] == [str(n) for n in range(3, 12)]
+        assert [round(x["epoch"], 3) for x in ping["unseen"]] == [1000.0 + n - 1 for n in range(3, 12)]
+        assert ping["stats"]["seq_gap_losses"] == 9
 
     def test_out_of_order_numbers_keep_the_previous_observation(self):
         """번호는 크지만 시각이 앞선 프레임은 구간의 끝이 될 수 없다."""
         frames = [_req(5, 1000.0, 1), _req(1, 1010.0, 2), _req(2, 1011.0, 3)]
-        losses = build_ping_matches(frames, {})["losses"]
-        assert [(x["seq"], x["epoch"]) for x in losses] == [("3", 1011.0), ("4", 1011.0)]
+        unseen = build_ping_matches(frames, {})["unseen"]
+        assert [(x["seq"], x["epoch"]) for x in unseen] == [("3", 1011.0), ("4", 1011.0)]
